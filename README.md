@@ -15,6 +15,8 @@ always-on compute.
 - Optional fallback to pypi.org (or another PEP 503 index) for packages that aren't in the bucket. A package with any file in
   the bucket is always served from the bucket, so a public package can't take over a private name.
 - Optional cooldown that hides upstream files published less than N days ago.
+- Optional index policy, a JSON file in S3 read at runtime: blocked versions, an allowlist of upstream projects and cooldown
+  exemptions, changed without a deploy.
 - Optional uploads with `twine upload`, `uv publish` and `poetry publish`, with their own credentials. Published files can't
   be overwritten.
 - Custom domain with ACM and Route 53, security response headers, optional WAF and access logs.
@@ -138,6 +140,54 @@ the previous release. Packages in `upstream_cooldown_exclude` and packages in S3
 - Generated pages include `#sha256=` hashes, `data-requires-python` and yanked and metadata attributes.
 - Pages are gzip-compressed to stay under the 1 MB Lambda@Edge response limit (`botocore` is about 0.75 MB compressed).
 - A changed cooldown applies after `cloudfront_ttl_default` or an invalidation of `/simple/*`.
+
+## Index policy
+
+Rules that change more often than you deploy (a release found to be malicious, a fix you need before the cooldown ends) go
+in a JSON file in an S3 bucket of your own. The edge function reads it at runtime, keeps it for `policy_cache_ttl` seconds
+(60 by default) and checks it again with its ETag.
+
+```hcl
+module "pypi" {
+  source  = "frach/serverless-pypi-index/aws"
+  version = "~> 0.5"
+
+  upstream_enabled       = true
+  upstream_cooldown_days = 7
+  policy_s3_bucket       = "my-pypi-policy" # in the provider's region, not the index bucket
+  policy_s3_key          = "policy.json"    # default
+}
+```
+
+```json
+{
+  "version": 1,
+  "blocked": {
+    "requestz": { "versions": "*", "reason": "typosquat of requests" },
+    "some-lib": { "versions": ["2.4.1", "2.4.2"], "reason": "compromised releases" }
+  },
+  "cooldown_exempt": {
+    "urllib3": ["2.5.1"],
+    "my-public-lib": "*"
+  },
+  "allowed_packages": ["django", "requests", "urllib3"]
+}
+```
+
+- `blocked`: those versions (`"*"`: every version) are left out of the project's page, for packages in S3 and upstream; a
+  project blocked as a whole answers `403` with its reason, and is left out of the root page.
+- `cooldown_exempt`: those versions (`"*"`: the whole project) are listed even inside the cooldown window. Blocking wins over
+  an exemption.
+- `allowed_packages` (optional): only these upstream projects are served, the rest answer `403`. Packages in S3 are always
+  served.
+- Names are compared after PEP 503 normalization; versions as written, lowercased, without a leading `v`. Unknown keys are
+  ignored. The file may be gzip-compressed.
+- Fails closed: if the file can't be read and no earlier copy is cached, index pages answer `503`. A file that can't be read
+  later, or isn't valid, leaves the previous rules in place.
+- The policy filters index pages, as the cooldown does. A client that already knows a file's URL (a lock file, a pip cache)
+  downloads it without the index; upstream files come from the upstream's own file host.
+- Generated pages are cached by CloudFront, so after writing the file invalidate `/simple/*`. The
+  `policy_writer_policy_json` output is the IAM policy for whatever writes it (put the file, invalidate).
 
 ## Clients
 
@@ -302,6 +352,9 @@ Contributing, tests and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 | <a name="input_cloudfront_web_acl_id"></a> [cloudfront\_web\_acl\_id](#input\_cloudfront\_web\_acl\_id) | ARN of a WAFv2 web ACL (scope CLOUDFRONT, in us-east-1) to associate with the distribution, e.g. for rate limiting or IP allow-lists | `string` | `null` | no |
 | <a name="input_log_retention_in_days"></a> [log\_retention\_in\_days](#input\_log\_retention\_in\_days) | Retention of the Lambda@Edge log group in us-east-1. Log groups that Lambda@Edge creates in other regions are not managed by this module | `number` | `30` | no |
 | <a name="input_name"></a> [name](#input\_name) | Name (prefix) of the resources created by this module. Must be unique per AWS account, so the module can be deployed more than once | `string` | `"serverless-pypi-index"` | no |
+| <a name="input_policy_cache_ttl"></a> [policy\_cache\_ttl](#input\_policy\_cache\_ttl) | Seconds the edge function keeps the index policy before checking S3 for a new one. Generated index pages are also cached by CloudFront (cloudfront\_ttl\_*), so invalidate /simple/* after changing the policy | `number` | `60` | no |
+| <a name="input_policy_s3_bucket"></a> [policy\_s3\_bucket](#input\_policy\_s3\_bucket) | Bucket with an index policy file (blocked versions, an allowlist of upstream projects, cooldown exemptions) that the edge function reads at runtime, so the rules change without a deploy. null disables it. The bucket must be in the provider's region and must not be the index bucket (its objects are served to clients). Format: README, "Index policy" | `string` | `null` | no |
+| <a name="input_policy_s3_key"></a> [policy\_s3\_key](#input\_policy\_s3\_key) | Key of the index policy file in policy\_s3\_bucket (JSON, optionally gzip-compressed) | `string` | `"policy.json"` | no |
 | <a name="input_route53_zone_id"></a> [route53\_zone\_id](#input\_route53\_zone\_id) | ID of a Route 53 hosted zone in which to create A/AAAA alias records for every name in cloudfront\_aliases. When null, no DNS records are created | `string` | `null` | no |
 | <a name="input_s3_acceleration_status"></a> [s3\_acceleration\_status](#input\_s3\_acceleration\_status) | Acceleration status of the bucket | `string` | `"Suspended"` | no |
 | <a name="input_s3_acl"></a> [s3\_acl](#input\_s3\_acl) | Access control list for the bucket | `string` | `"private"` | no |
@@ -341,6 +394,7 @@ Contributing, tests and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 | <a name="output_cloudfront_distribution_id"></a> [cloudfront\_distribution\_id](#output\_cloudfront\_distribution\_id) | The ID of the CloudFront distribution (e.g. for /simple/* invalidations after uploads) |
 | <a name="output_cloudfront_pypi_index_url"></a> [cloudfront\_pypi\_index\_url](#output\_cloudfront\_pypi\_index\_url) | The domain name of the CloudFront distribution |
 | <a name="output_index_url"></a> [index\_url](#output\_index\_url) | The URL of the PEP 503 simple index, to pass to pip/uv as --index-url (uses the first custom domain when set) |
+| <a name="output_policy_writer_policy_json"></a> [policy\_writer\_policy\_json](#output\_policy\_writer\_policy\_json) | IAM policy JSON for whatever writes the index policy file: put the file, then invalidate /simple/* (null without policy\_s3\_bucket) |
 | <a name="output_s3_bucket_arn"></a> [s3\_bucket\_arn](#output\_s3\_bucket\_arn) | The ARN of the S3 bucket |
 | <a name="output_s3_bucket_domain_name"></a> [s3\_bucket\_domain\_name](#output\_s3\_bucket\_domain\_name) | The regional domain name of the S3 bucket |
 | <a name="output_s3_bucket_id"></a> [s3\_bucket\_id](#output\_s3\_bucket\_id) | The name of the S3 bucket |

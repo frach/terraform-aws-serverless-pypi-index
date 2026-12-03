@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+* Index policy: `policy_s3_bucket` (and `policy_s3_key`, `policy_cache_ttl`) points the edge function at a JSON file it reads at runtime, so rules change without a deploy: blocked versions or whole projects (`403` with a reason), cooldown exemptions for single versions or projects, and an optional allowlist of upstream projects. Fails closed when the file can't be read and nothing was read before. The `policy_writer_policy_json` output is the IAM policy for whatever writes the file and invalidates `/simple/*`.
+
 ## [0.4.0] - 2026-11-25
 
 ### Features

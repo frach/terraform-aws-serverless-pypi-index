@@ -414,6 +414,10 @@ data "archive_file" "lambda" {
 
       upstream_cooldown_days    = var.upstream_cooldown_days
       upstream_cooldown_exclude = [for name in var.upstream_cooldown_exclude : replace(lower(name), "/[-_.]+/", "-")]
+
+      policy_bucket    = var.policy_s3_bucket
+      policy_key       = var.policy_s3_key
+      policy_cache_ttl = var.policy_cache_ttl
     })
   }
 }
@@ -477,6 +481,14 @@ resource "aws_iam_role_policy" "lambda_edge" {
           Resource = "${local.s3_bucket_arn}/*"
         }
       ],
+      var.policy_s3_bucket != null ? [
+        {
+          Sid      = "AllowIndexPolicyRetrieval"
+          Effect   = "Allow"
+          Action   = ["s3:GetObject"]
+          Resource = "arn:${data.aws_partition.current.partition}:s3:::${var.policy_s3_bucket}/${var.policy_s3_key}"
+        }
+      ] : [],
       var.auth_enabled ? [
         {
           Sid      = "AllowAuthCredentialsRetrieval"
@@ -518,6 +530,13 @@ resource "aws_lambda_function" "edge" {
   tags = var.tags
 
   depends_on = [aws_iam_role_policy.lambda_edge_logs, aws_cloudwatch_log_group.lambda_edge]
+
+  lifecycle {
+    precondition {
+      condition     = var.policy_s3_bucket != local.s3_bucket_id
+      error_message = "policy_s3_bucket must not be the index bucket: every object in it is served to clients."
+    }
+  }
 }
 
 #--------------------------#

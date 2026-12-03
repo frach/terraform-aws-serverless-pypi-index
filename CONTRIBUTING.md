@@ -38,13 +38,13 @@ If you change anything users can see at runtime (CloudFront behaviours, Lambda@E
 `make e2e` deploys the module from your checkout to a sandbox AWS account and runs the pytest suite in `tests/e2e/suite`:
 read auth and security headers, uploads (separate password, no overwrite, twine, `uv publish`, `poetry publish`), the PEP 503
 pages and downloads, the cooldown, and installs with pip, uv and Poetry. The upstream is a fake index
-(`tests/e2e/fake_upstream`, a Lambda behind a function URL) that serves made-up `cw-fake-*` projects with known upload times,
+(`tests/e2e/fake_upstream`, a Lambda behind a function URL) that serves made-up `fake-*` projects with known upload times,
 so every cooldown rule is checked exactly; other names are passed through to pypi.org as a smoke test. Then everything is torn
 down (a few cents, 15-20 minutes):
 
 ```bash
-make e2e                                              # maintainers' sandbox (coldwheel-nonprod, eu-central-1)
-make e2e E2E_PROFILE=my-sandbox E2E_REGION=eu-west-1   # your own account
+make e2e E2E_PROFILE=my-sandbox                        # eu-central-1
+make e2e E2E_PROFILE=my-sandbox E2E_REGION=eu-west-1   # another region
 ```
 
 Lambda@Edge functions can only be deleted a few hours after their CloudFront distribution, so the teardown may stop at the
