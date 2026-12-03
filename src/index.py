@@ -42,6 +42,14 @@ UPSTREAM_INDEX_URL = CONFIG.get("upstream_index_url", "https://pypi.org/simple")
 UPSTREAM_COOLDOWN_DAYS = CONFIG.get("upstream_cooldown_days", 0)
 UPSTREAM_COOLDOWN_EXCLUDE = set(CONFIG.get("upstream_cooldown_exclude", []))
 
+# Index policy: a JSON file in S3 with blocked versions, an allowlist and cooldown
+# exemptions, read at runtime so it can change without a deploy (README, "Index policy")
+POLICY_BUCKET = CONFIG.get("policy_bucket")
+POLICY_KEY = CONFIG.get("policy_key")
+POLICY_CACHE_TTL = CONFIG.get("policy_cache_ttl", 60)
+# After a failed refresh, keep serving the last policy and try again this soon
+POLICY_RETRY_SECONDS = 10
+
 # Lambda@Edge rejects generated origin-request responses over 1 MB
 MAX_RESPONSE_BYTES = 1_000_000
 
@@ -50,6 +58,8 @@ secrets_client = boto3.client("secretsmanager", region_name=DATA_LAYER_REGION)
 
 # In-memory credentials cache, kept between invocations of a warm container
 _credentials_cache = {"value": None, "expires_at": 0.0}
+# In-memory policy cache: the compiled policy, its S3 ETag and when to check S3 again
+_policy_cache = {"value": None, "etag": None, "expires_at": 0.0}
 
 
 # Normalize package names according to PEP 503.
@@ -308,11 +318,17 @@ def parse_upload_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def filter_cooldown(files: list, now: datetime) -> list:
-    """Drop files uploaded within the cooldown window. Files without an upload time are dropped too."""
+def filter_cooldown(
+    files: list, now: datetime, project: str = "", exempt_versions=frozenset()
+) -> list:
+    """Drop files uploaded within the cooldown window. Files without an upload time are dropped too.
+    Files of exempt versions (index policy) are kept whatever their age."""
     cutoff = now - timedelta(days=UPSTREAM_COOLDOWN_DAYS)
     kept = []
     for f in files:
+        if exempt_versions and file_version(f["filename"], project) in exempt_versions:
+            kept.append(f)
+            continue
         uploaded = f.get("upload-time")
         if uploaded and parse_upload_time(uploaded) <= cutoff:
             kept.append(f)
@@ -365,7 +381,11 @@ def accepts_gzip(request) -> bool:
     return any("gzip" in v.get("value", "") for v in values)
 
 
-def upstream_cooldown_response(request, package_name: str) -> dict:
+def upstream_filtered_response(
+    request, package_name: str, cooldown: bool, rule=None
+) -> dict:
+    """Build the upstream page from PEP 691 JSON, without files in the cooldown window
+    (when cooldown is on) and without versions the index policy blocks (rule)."""
     try:
         project = fetch_upstream_project(package_name)
     except urllib.error.HTTPError as e:
@@ -379,7 +399,13 @@ def upstream_cooldown_response(request, package_name: str) -> dict:
         print(f"Upstream fetch failed for {package_name!r}: {e!r}")
         return html_response("502", "Bad Gateway", "Bad Gateway")
 
-    files = filter_cooldown(project.get("files", []), datetime.now(timezone.utc))
+    files = project.get("files", [])
+    name = normalize_name(package_name)
+    if rule is not None:
+        files = [f for f in files if not is_blocked(rule, f["filename"], name)]
+    if cooldown:
+        exempt = rule["exempt_versions"] if rule is not None else frozenset()
+        files = filter_cooldown(files, datetime.now(timezone.utc), name, exempt)
     body = generate_upstream_html(project.get("name", package_name), files)
 
     # Big projects (thousands of files) exceed the 1 MB limit as plain HTML, but compress ~10x
@@ -397,6 +423,162 @@ def upstream_cooldown_response(request, package_name: str) -> dict:
         print(f"Cooldown page for {package_name!r} exceeds the Lambda@Edge size limit")
         return html_response("502", "Bad Gateway", "Bad Gateway")
     return response
+
+
+# --------------------------#
+#       INDEX POLICY        #
+# --------------------------#
+# The policy file (version 1), all names compared after PEP 503 normalization:
+#   {
+#     "version": 1,
+#     "blocked": {"<name>": {"versions": ["1.2.3"] | "*", "reason": "..."}},
+#     "cooldown_exempt": {"<name>": ["1.2.4"] | "*"},
+#     "allowed_packages": ["<name>", ...]      (optional: only these upstream projects)
+#   }
+# Unknown keys are ignored, so newer writers can add fields older readers skip.
+WHEEL_OR_EGG = (".whl", ".egg")
+SDIST_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tar", ".zip")
+
+
+def normalize_version(version: str) -> str:
+    return version.strip().lower().removeprefix("v")
+
+
+def file_version(filename: str, project: str) -> str:
+    """The version in a distribution's file name (wheel, egg or sdist), normalized; "" if unknown."""
+    for suffix in WHEEL_OR_EGG:
+        if filename.endswith(suffix):
+            parts = filename[: -len(suffix)].split("-")
+            return normalize_version(parts[1]) if len(parts) > 1 else ""
+    for suffix in SDIST_SUFFIXES:
+        if filename.endswith(suffix):
+            parts = filename[: -len(suffix)].split("-")
+            # Old sdist names may keep the project's dashes: find where the name ends
+            for i in range(1, len(parts)):
+                if normalize_name("-".join(parts[:i])) == project:
+                    return normalize_version("-".join(parts[i:]))
+            return normalize_version(parts[-1]) if len(parts) > 1 else ""
+    return ""
+
+
+def _versions(value, what: str):
+    """'*' means every version (None here); otherwise a set of normalized versions."""
+    if value == "*":
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f'{what} must be "*" or a list of version strings')
+    return frozenset(normalize_version(v) for v in value)
+
+
+def compile_policy(raw) -> dict:
+    """Turn the policy file into per-package rules; raise ValueError on anything malformed."""
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        raise ValueError('policy must be a JSON object with "version": 1')
+
+    rules = {}
+
+    def rule(name: str) -> dict:
+        return rules.setdefault(
+            normalize_name(name),
+            {
+                "blocked_all": False,
+                "blocked_versions": frozenset(),
+                "reason": "",
+                "exempt_all": False,
+                "exempt_versions": frozenset(),
+            },
+        )
+
+    for name, entry in (raw.get("blocked") or {}).items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"blocked.{name} must be an object")
+        versions = _versions(entry.get("versions"), f"blocked.{name}.versions")
+        r = rule(name)
+        r["blocked_all"] = versions is None
+        r["blocked_versions"] = versions or frozenset()
+        r["reason"] = str(entry.get("reason", ""))[:200]
+
+    for name, value in (raw.get("cooldown_exempt") or {}).items():
+        versions = _versions(value, f"cooldown_exempt.{name}")
+        r = rule(name)
+        r["exempt_all"] = versions is None
+        r["exempt_versions"] = versions or frozenset()
+
+    allowed = raw.get("allowed_packages")
+    if allowed is not None and (
+        not isinstance(allowed, list) or not all(isinstance(n, str) for n in allowed)
+    ):
+        raise ValueError("allowed_packages must be a list of names")
+
+    return {
+        "rules": rules,
+        "allowed": None if allowed is None else {normalize_name(n) for n in allowed},
+    }
+
+
+def fetch_policy(etag):
+    """The policy object from S3 (gzip allowed), or None when its ETag is still etag."""
+    kwargs = {"Bucket": POLICY_BUCKET, "Key": POLICY_KEY}
+    if etag:
+        kwargs["IfNoneMatch"] = etag
+    try:
+        obj = s3_client.get_object(**kwargs)
+    except Exception as e:
+        status = (
+            getattr(e, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+        )
+        if status == 304:
+            return None
+        raise
+    raw = obj["Body"].read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return compile_policy(json.loads(raw)), obj.get("ETag")
+
+
+def get_policy():
+    """The compiled policy, or None when no policy is configured. Raises when it can't be read
+    and nothing was read before: an index with a policy fails closed rather than serve unchecked.
+    """
+    if not POLICY_BUCKET:
+        return None
+    now = time.time()
+    if _policy_cache["value"] is not None and now < _policy_cache["expires_at"]:
+        return _policy_cache["value"]
+
+    try:
+        fetched = fetch_policy(_policy_cache["etag"])
+    except Exception as e:
+        if _policy_cache["value"] is not None:
+            print(f"Policy refresh failed, serving the previous one: {e!r}")
+            _policy_cache["expires_at"] = now + POLICY_RETRY_SECONDS
+            return _policy_cache["value"]
+        raise
+
+    if fetched is not None:
+        _policy_cache["value"], _policy_cache["etag"] = fetched
+    _policy_cache["expires_at"] = now + POLICY_CACHE_TTL
+    return _policy_cache["value"]
+
+
+def is_blocked(rule: dict, filename: str, project: str) -> bool:
+    return rule["blocked_all"] or (
+        bool(rule["blocked_versions"])
+        and file_version(filename, project) in rule["blocked_versions"]
+    )
+
+
+def blocked_response(package_name: str, reason: str) -> dict:
+    detail = f": {escape(reason)}" if reason else ""
+    return html_response(
+        "403",
+        "Forbidden",
+        f"Package {escape(package_name)} is blocked by the index policy{detail}",
+    )
+
+
+def policy_unavailable_response() -> dict:
+    return html_response("503", "Service Unavailable", "Index policy unavailable")
 
 
 # Origin-request: runs on cache misses only; generated responses are cached by CloudFront.
@@ -417,29 +599,60 @@ def handle_origin_request(request):
         return request
 
     try:
+        policy = get_policy()
+    except Exception as e:
+        print(f"Policy unavailable: {e!r}")
+        return policy_unavailable_response()
+
+    try:
         objects = list_all_objects()
     except Exception as e:
         # Details go to CloudWatch only, so clients learn nothing about the infrastructure
         print(f"S3 listing failed: {e!r}")
         return html_response("500", "Internal Server Error", "Internal Server Error")
 
+    rules = policy["rules"] if policy else {}
+
     # Case 1: Root simple index page (/simple or /simple/)
     if len(parts) == 1:
-        packages = get_all_packages(objects)
+        packages = {
+            p
+            for p in get_all_packages(objects)
+            if not rules.get(p, {}).get("blocked_all")
+        }
         return html_response("200", "OK", generate_root_html(packages))
 
     # Case 2: Specific package file index page (/simple/package-name or /simple/package-name/)
     package_name = parts[1]
-    if normalize_name(package_name) in get_all_packages(objects):
+    name = normalize_name(package_name)
+    rule = rules.get(name)
+    if rule and rule["blocked_all"]:
+        return blocked_response(package_name, rule["reason"])
+
+    if name in get_all_packages(objects):
         # Local packages always win, so a private name can never be shadowed by upstream
+        if rule and rule["blocked_versions"]:
+            objects = [
+                o
+                for o in objects
+                if not is_blocked(rule, o["Key"].split("/")[-1], name)
+            ]
         return html_response("200", "OK", generate_package_html(package_name, objects))
 
     if UPSTREAM_ENABLED:
-        if (
+        if policy and policy["allowed"] is not None and name not in policy["allowed"]:
+            return html_response(
+                "403",
+                "Forbidden",
+                f"Package {escape(package_name)} is not on the index's list of allowed packages",
+            )
+        cooldown = (
             UPSTREAM_COOLDOWN_DAYS > 0
-            and normalize_name(package_name) not in UPSTREAM_COOLDOWN_EXCLUDE
-        ):
-            return upstream_cooldown_response(request, package_name)
+            and name not in UPSTREAM_COOLDOWN_EXCLUDE
+            and not (rule and rule["exempt_all"])
+        )
+        if cooldown or (rule and rule["blocked_versions"]):
+            return upstream_filtered_response(request, package_name, cooldown, rule)
         return route_to_upstream(request, package_name)
 
     return html_response(

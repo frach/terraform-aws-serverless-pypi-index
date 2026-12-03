@@ -2,6 +2,7 @@ import sys
 import os
 import base64
 import gzip
+import json
 import urllib.error
 from datetime import datetime, timedelta, timezone
 import pytest
@@ -70,6 +71,10 @@ def setup_test_environment():
     index.UPSTREAM_COOLDOWN_DAYS = 0
     index.UPSTREAM_COOLDOWN_EXCLUDE = set()
     index._credentials_cache.update({"value": None, "expires_at": 0.0})
+    index.POLICY_BUCKET = None
+    index.POLICY_KEY = "policy.json"
+    index.POLICY_CACHE_TTL = 60
+    index._policy_cache.update({"value": None, "etag": None, "expires_at": 0.0})
     yield
 
 
@@ -430,3 +435,244 @@ def test_cooldown_drops_files_without_upload_time(setup_test_environment):
     files = [{"filename": "x.whl", "url": "https://example.com/x.whl"}]
 
     assert index.filter_cooldown(files, datetime.now(timezone.utc)) == []
+
+
+# --------------------------#
+#       INDEX POLICY        #
+# --------------------------#
+def use_policy(mock_s3, policy, etag='"v1"', gz=False):
+    """Serve the given policy from the mocked S3 get_object."""
+    index.POLICY_BUCKET = "policy-bucket"
+    raw = json.dumps(policy).encode()
+    if gz:
+        raw = gzip.compress(raw)
+    body = MagicMock()
+    body.read.return_value = raw
+    mock_s3.get_object.return_value = {"Body": body, "ETag": etag}
+
+
+class NotModified(Exception):
+    response = {"ResponseMetadata": {"HTTPStatusCode": 304}}
+
+
+@pytest.mark.parametrize(
+    "filename, project, version",
+    [
+        ("numpy-2.0.0-cp312-cp312-manylinux_2_17_x86_64.whl", "numpy", "2.0.0"),
+        ("Flask_SQLAlchemy-3.0.2-py3-none-any.whl", "flask-sqlalchemy", "3.0.2"),
+        ("requests-2.28.0.tar.gz", "requests", "2.28.0"),
+        ("python-dateutil-2.8.2.tar.gz", "python-dateutil", "2.8.2"),
+        ("zope.interface-6.0.zip", "zope-interface", "6.0"),
+        ("pkg-1.0rc1.tar.gz", "pkg", "1.0rc1"),
+        ("setuptools-0.6c11-py2.7.egg", "setuptools", "0.6c11"),
+        ("README.txt", "pkg", ""),
+    ],
+)
+def test_file_version(filename, project, version):
+    assert index.file_version(filename, project) == version
+
+
+def test_compile_policy_rejects_malformed_files():
+    for bad in [
+        [],
+        {"version": 2},
+        {"version": 1, "blocked": {"x": {"versions": "1.0"}}},
+        {"version": 1, "blocked": {"x": "*"}},
+        {"version": 1, "cooldown_exempt": {"x": [1]}},
+        {"version": 1, "allowed_packages": "x"},
+    ]:
+        with pytest.raises(ValueError):
+            index.compile_policy(bad)
+
+
+def test_compile_policy_normalizes_names_and_versions():
+    policy = index.compile_policy(
+        {
+            "version": 1,
+            "blocked": {
+                "Py_Crypto.Utils": {"versions": "*"},
+                "x": {"versions": ["V1.0"]},
+            },
+            "cooldown_exempt": {"Requests": ["2.32.5"]},
+            "allowed_packages": ["Django"],
+            "future_field": True,
+        }
+    )
+    assert policy["rules"]["py-crypto-utils"]["blocked_all"]
+    assert policy["rules"]["x"]["blocked_versions"] == {"1.0"}
+    assert policy["rules"]["requests"]["exempt_versions"] == {"2.32.5"}
+    assert policy["allowed"] == {"django"}
+
+
+@patch("index.fetch_upstream_project")
+@patch("index.s3_client")
+def test_policy_blocks_upstream_versions(mock_s3, mock_fetch, setup_test_environment):
+    """Blocked versions are left out of the upstream page even without a cooldown."""
+    index.UPSTREAM_ENABLED = True
+    mock_listing(mock_s3)
+    use_policy(mock_s3, {"version": 1, "blocked": {"numpy": {"versions": ["2.1.0"]}}})
+    mock_fetch.return_value = upstream_project(old_and_new_files())
+
+    response = handler(create_cloudfront_event("/simple/numpy/"), None)
+
+    assert response["status"] == "200"
+    assert "numpy-2.0.0" in response["body"] and "numpy-2.1.0" not in response["body"]
+    mock_s3.get_object.assert_called_once_with(
+        Bucket="policy-bucket", Key="policy.json"
+    )
+
+
+@patch("index.fetch_upstream_project")
+@patch("index.s3_client")
+def test_policy_blocks_a_whole_package_with_its_reason(
+    mock_s3, mock_fetch, setup_test_environment
+):
+    index.UPSTREAM_ENABLED = True
+    mock_listing(mock_s3)
+    use_policy(
+        mock_s3,
+        {
+            "version": 1,
+            "blocked": {"reuquests": {"versions": "*", "reason": "MAL-2026-20955 <x>"}},
+        },
+    )
+
+    response = handler(create_cloudfront_event("/simple/ReUquests/"), None)
+
+    assert response["status"] == "403"
+    assert "MAL-2026-20955 &lt;x&gt;" in response["body"]
+    mock_fetch.assert_not_called()
+
+
+@patch("index.fetch_upstream_project")
+@patch("index.s3_client")
+def test_packages_without_rules_are_proxied_as_before(
+    mock_s3, mock_fetch, setup_test_environment
+):
+    index.UPSTREAM_ENABLED = True
+    mock_listing(mock_s3)
+    use_policy(mock_s3, {"version": 1, "blocked": {"other": {"versions": ["1.0"]}}})
+
+    response = handler(create_cloudfront_event("/simple/numpy/"), None)
+
+    mock_fetch.assert_not_called()
+    assert response["origin"]["custom"]["domainName"] == "pypi.org"
+
+
+@patch("index.fetch_upstream_project")
+@patch("index.s3_client")
+def test_policy_cooldown_exemptions(mock_s3, mock_fetch, setup_test_environment):
+    """An exempt version is served inside the cooldown window; "*" skips the cooldown."""
+    index.UPSTREAM_ENABLED = True
+    index.UPSTREAM_COOLDOWN_DAYS = 7
+    mock_listing(mock_s3)
+    mock_fetch.return_value = upstream_project(old_and_new_files())
+
+    use_policy(mock_s3, {"version": 1, "cooldown_exempt": {"numpy": ["2.1.0"]}})
+    body = handler(create_cloudfront_event("/simple/numpy/"), None)["body"]
+    assert "numpy-2.0.0" in body and "numpy-2.1.0" in body
+
+    index._policy_cache.update({"value": None, "etag": None, "expires_at": 0.0})
+    use_policy(mock_s3, {"version": 1, "cooldown_exempt": {"numpy": "*"}})
+    response = handler(create_cloudfront_event("/simple/numpy/"), None)
+    assert response["origin"]["custom"]["domainName"] == "pypi.org"
+
+
+@patch("index.fetch_upstream_project")
+@patch("index.s3_client")
+def test_blocking_wins_over_a_cooldown_exemption(
+    mock_s3, mock_fetch, setup_test_environment
+):
+    index.UPSTREAM_ENABLED = True
+    index.UPSTREAM_COOLDOWN_DAYS = 7
+    mock_listing(mock_s3)
+    mock_fetch.return_value = upstream_project(old_and_new_files())
+    use_policy(
+        mock_s3,
+        {
+            "version": 1,
+            "blocked": {"numpy": {"versions": ["2.1.0"]}},
+            "cooldown_exempt": {"numpy": ["2.1.0"]},
+        },
+    )
+
+    body = handler(create_cloudfront_event("/simple/numpy/"), None)["body"]
+    assert "numpy-2.1.0" not in body
+
+
+@patch("index.s3_client")
+def test_policy_allowlist_limits_upstream_but_not_local_packages(
+    mock_s3, setup_test_environment
+):
+    index.UPSTREAM_ENABLED = True
+    mock_listing(mock_s3)
+    use_policy(mock_s3, {"version": 1, "allowed_packages": ["Django"]})
+
+    assert handler(create_cloudfront_event("/simple/numpy/"), None)["status"] == "403"
+    allowed = handler(create_cloudfront_event("/simple/django/"), None)
+    assert allowed["origin"]["custom"]["domainName"] == "pypi.org"
+    local = handler(create_cloudfront_event("/simple/six/"), None)
+    assert "six-1.17.0" in local["body"]
+
+
+@patch("index.s3_client")
+def test_policy_applies_to_local_packages(mock_s3, setup_test_environment):
+    mock_listing(mock_s3)
+    use_policy(
+        mock_s3,
+        {
+            "version": 1,
+            "blocked": {"requests": {"versions": ["2.28.0"]}, "six": {"versions": "*"}},
+        },
+    )
+
+    page = handler(create_cloudfront_event("/simple/requests/"), None)["body"]
+    assert "requests-2.28.1" in page and "requests-2.28.0" not in page
+    assert handler(create_cloudfront_event("/simple/six/"), None)["status"] == "403"
+    root = handler(create_cloudfront_event("/simple/"), None)["body"]
+    assert "six" not in root and "requests" in root
+
+
+@patch("index.s3_client")
+def test_policy_is_cached_and_revalidated_with_its_etag(
+    mock_s3, setup_test_environment
+):
+    mock_listing(mock_s3)
+    use_policy(mock_s3, {"version": 1}, gz=True)
+
+    handler(create_cloudfront_event("/simple/six/"), None)
+    handler(create_cloudfront_event("/simple/six/"), None)
+    assert mock_s3.get_object.call_count == 1
+
+    index._policy_cache["expires_at"] = 0.0
+    mock_s3.get_object.side_effect = NotModified()
+    assert handler(create_cloudfront_event("/simple/six/"), None)["status"] == "200"
+    mock_s3.get_object.assert_called_with(
+        Bucket="policy-bucket", Key="policy.json", IfNoneMatch='"v1"'
+    )
+
+
+@patch("index.s3_client")
+def test_policy_failures(mock_s3, setup_test_environment):
+    """No policy read yet: fail closed. A policy read before: keep serving it."""
+    mock_listing(mock_s3)
+    index.POLICY_BUCKET = "policy-bucket"
+    mock_s3.get_object.side_effect = Exception("NoSuchKey policy.json")
+    response = handler(create_cloudfront_event("/simple/six/"), None)
+    assert response["status"] == "503"
+    assert "NoSuchKey" not in response["body"]
+
+    mock_s3.get_object.side_effect = None
+    use_policy(mock_s3, {"version": 1, "blocked": {"six": {"versions": "*"}}})
+    assert handler(create_cloudfront_event("/simple/six/"), None)["status"] == "403"
+
+    index._policy_cache["expires_at"] = 0.0
+    use_policy(mock_s3, {"version": 7})  # malformed: the previous policy stays
+    assert handler(create_cloudfront_event("/simple/six/"), None)["status"] == "403"
+
+
+@patch("index.s3_client")
+def test_no_policy_configured_reads_nothing(mock_s3, setup_test_environment):
+    mock_listing(mock_s3)
+    handler(create_cloudfront_event("/simple/six/"), None)
+    mock_s3.get_object.assert_not_called()

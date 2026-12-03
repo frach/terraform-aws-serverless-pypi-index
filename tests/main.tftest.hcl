@@ -268,3 +268,49 @@ run "upload_without_credentials" {
     error_message = "Without credentials the upload secret must be left for out-of-band population."
   }
 }
+
+run "index_policy" {
+  command = plan
+
+  variables {
+    s3_create_bucket = false
+    s3_bucket_name   = "existing-bucket"
+    policy_s3_bucket = "policy-bucket"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.lambda_edge.policy, "arn:aws:s3:::policy-bucket/policy.json")
+    error_message = "The edge function must be allowed to read the policy file, and only it."
+  }
+}
+
+run "no_index_policy" {
+  command = plan
+
+  assert {
+    condition     = output.policy_writer_policy_json == null
+    error_message = "Without policy_s3_bucket there is no policy writer policy."
+  }
+}
+
+run "policy_bucket_must_not_be_the_index_bucket" {
+  command = plan
+
+  variables {
+    s3_create_bucket = false
+    s3_bucket_name   = "existing-bucket"
+    policy_s3_bucket = "existing-bucket"
+  }
+
+  expect_failures = [aws_lambda_function.edge]
+}
+
+run "policy_cache_ttl_range" {
+  command = plan
+
+  variables {
+    policy_cache_ttl = 7200
+  }
+
+  expect_failures = [var.policy_cache_ttl]
+}

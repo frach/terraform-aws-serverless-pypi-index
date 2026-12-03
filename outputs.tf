@@ -39,6 +39,27 @@ output "uploader_policy_json" {
   description = "IAM policy JSON for a CI identity that uploads packages and invalidates /simple/* (attach it to e.g. a GitHub Actions OIDC role)"
 }
 
+output "policy_writer_policy_json" {
+  value = var.policy_s3_bucket == null ? null : jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "WriteIndexPolicy"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = "arn:${data.aws_partition.current.partition}:s3:::${var.policy_s3_bucket}/${var.policy_s3_key}"
+      },
+      {
+        Sid      = "InvalidateIndex"
+        Effect   = "Allow"
+        Action   = ["cloudfront:CreateInvalidation"]
+        Resource = module.cloudfront.cloudfront_distribution_arn
+      }
+    ]
+  })
+  description = "IAM policy JSON for whatever writes the index policy file: put the file, then invalidate /simple/* (null without policy_s3_bucket)"
+}
+
 output "s3_bucket_id" {
   value       = local.s3_bucket_id
   description = "The name of the S3 bucket"
