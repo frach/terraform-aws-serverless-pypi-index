@@ -35,7 +35,7 @@ def test_file_download_matches_the_upload(http, cfg, published):
 def test_unknown_package_is_404(http, cfg):
     # Not in the bucket and not upstream either
     assert (
-        http.get(f"{cfg.index_url}cw-e2e-no-such-package-4f1c/", timeout=30).status_code
+        http.get(f"{cfg.index_url}e2e-no-such-package-4f1c/", timeout=30).status_code
         == 404
     )
 

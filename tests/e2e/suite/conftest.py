@@ -1,5 +1,5 @@
 """End-to-end suite for a deployed index. Configured only through environment variables, so it runs against any
-deployment: this module (scripts/e2e.sh), the coldwheel-dev/pypi wrapper or Coldwheel Pro.
+deployment: this module (scripts/e2e.sh) or a module built on it.
 
     E2E_INDEX_URL          https://<host>/simple/ (required)
     E2E_USER, E2E_PASSWORD read credentials (required)

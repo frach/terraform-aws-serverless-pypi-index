@@ -17,54 +17,54 @@ def page(http, cfg, project, **kwargs):
 
 
 def test_recent_release_is_hidden(http, fake):
-    status, html = page(http, fake, "cw-fake-cooldown")
+    status, html = page(http, fake, "fake-cooldown")
     assert status == 200
-    assert "cw_fake_cooldown-1.0.0-py3-none-any.whl" in html
-    assert "cw_fake_cooldown-2.0.0" not in html
+    assert "fake_cooldown-1.0.0-py3-none-any.whl" in html
+    assert "fake_cooldown-2.0.0" not in html
     assert (
         FAKE_MARKER not in html
     ), "page should be rebuilt by the cooldown, not proxied"
 
 
 def test_cooldown_boundary(http, fake):
-    _, html = page(http, fake, "cw-fake-boundary")
+    _, html = page(http, fake, "fake-boundary")
     assert (
-        "cw_fake_boundary-1.0.0" in html
+        "fake_boundary-1.0.0" in html
     ), "a file older than the cooldown must be visible"
     assert (
-        "cw_fake_boundary-1.1.0" not in html
+        "fake_boundary-1.1.0" not in html
     ), "a file younger than the cooldown must be hidden"
 
 
 def test_project_with_only_fresh_files_has_no_links(http, fake):
-    status, html = page(http, fake, "cw-fake-all-fresh")
+    status, html = page(http, fake, "fake-all-fresh")
     assert status == 200
     assert "<a " not in html
 
 
 def test_file_without_upload_time_is_dropped(http, fake):
-    _, html = page(http, fake, "cw-fake-no-time")
-    assert "cw_fake_no_time-1.0.0" not in html
+    _, html = page(http, fake, "fake-no-time")
+    assert "fake_no_time-1.0.0" not in html
 
 
 def test_excluded_project_is_proxied_with_fresh_files(http, fake):
-    _, html = page(http, fake, "cw-fake-excluded")
+    _, html = page(http, fake, "fake-excluded")
     assert FAKE_MARKER in html
-    assert "cw_fake_excluded-2.0.0" in html
+    assert "fake_excluded-2.0.0" in html
 
 
 def test_yanked_and_requires_python_are_kept(http, fake):
-    _, html = page(http, fake, "cw-fake-yanked")
+    _, html = page(http, fake, "fake-yanked")
     assert re.search(
-        r'cw_fake_yanked-1\.1\.0[^"]*"[^>]*data-yanked="broken release"', html
+        r'fake_yanked-1\.1\.0[^"]*"[^>]*data-yanked="broken release"', html
     )
     assert 'data-requires-python="&gt;=3.8"' in html
 
 
 def test_hashes_match_the_files(http, fake):
-    _, html = page(http, fake, "cw-fake-cooldown")
+    _, html = page(http, fake, "fake-cooldown")
     href = (
-        re.search(r'href="([^"]+cw_fake_cooldown-1\.0\.0[^"]+)"', html)
+        re.search(r'href="([^"]+fake_cooldown-1\.0\.0[^"]+)"', html)
         .group(1)
         .replace("&amp;", "&")
     )
@@ -73,35 +73,35 @@ def test_hashes_match_the_files(http, fake):
 
 
 def test_name_is_normalized_before_the_cooldown(http, fake):
-    _, html = page(http, fake, "CW_Fake.Cooldown")
-    assert "cw_fake_cooldown-1.0.0" in html and "cw_fake_cooldown-2.0.0" not in html
+    _, html = page(http, fake, "FAKE_.Cooldown")
+    assert "fake_cooldown-1.0.0" in html and "fake_cooldown-2.0.0" not in html
 
 
 def test_big_project_is_served_gzipped(http, fake):
     # Over 1 MB as plain HTML, so it only fits the Lambda@Edge response limit compressed
-    status, html = page(http, fake, "cw-fake-huge", headers={"Accept-Encoding": "gzip"})
+    status, html = page(http, fake, "fake-huge", headers={"Accept-Encoding": "gzip"})
     assert status == 200
-    assert "cw_fake_huge-0.0.5999-py3-none-any.whl" in html
+    assert "fake_huge-0.0.5999-py3-none-any.whl" in html
 
 
 def test_upstream_error_is_a_502(http, fake):
-    status, html = page(http, fake, "cw-fake-error")
+    status, html = page(http, fake, "fake-error")
     assert status == 502
     assert "fake" not in html.lower()
 
 
 def test_private_package_shadows_upstream(cfg, http, fake, tmp_path):
     # Dependency confusion: a name that exists upstream and in the bucket only ever shows the private files
-    wheel = write_wheel(tmp_path, "cw-fake-shadowed", "0.1.0")
-    publish(cfg, wheel, "cw-fake-shadowed")
+    wheel = write_wheel(tmp_path, "fake-shadowed", "0.1.0")
+    publish(cfg, wheel, "fake-shadowed")
 
     def shadowed():
-        _, html = page(http, cfg, "cw-fake-shadowed")
+        _, html = page(http, cfg, "fake-shadowed")
         return wheel.name in html and html
 
     html = wait_until(shadowed)
     assert html, "the private file never showed up"
-    assert "cw_fake_shadowed-9.9.9" not in html
+    assert "fake_shadowed-9.9.9" not in html
 
 
 @pytest.mark.parametrize("project", ["requests"])

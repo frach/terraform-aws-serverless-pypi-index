@@ -1,6 +1,6 @@
 """Fake upstream index for the end-to-end test: pypi.org with a few made-up projects added.
 
-Runs as a Lambda behind a function URL (tests/e2e/main.tf). The made-up projects (`cw-fake-*`) have files with
+Runs as a Lambda behind a function URL (tests/e2e/main.tf). The made-up projects (`fake-*`) have files with
 upload times relative to now, so the cooldown can be checked exactly instead of hoping that pypi.org has a
 fresh release of something. Every other name is passed through to pypi.org, which keeps a smoke test against
 the real upstream.
@@ -40,30 +40,30 @@ def project_files() -> dict:
     cooldown = timedelta(days=COOLDOWN_DAYS)
     return {
         # Old release visible, new one hidden by the cooldown
-        "cw-fake-cooldown": [("1.0.0", OLD, {}), ("2.0.0", FRESH, {})],
+        "fake-cooldown": [("1.0.0", OLD, {}), ("2.0.0", FRESH, {})],
         # Just outside and just inside the cooldown window
-        "cw-fake-boundary": [
+        "fake-boundary": [
             ("1.0.0", cooldown + timedelta(hours=1), {}),
             ("1.1.0", cooldown - timedelta(hours=1), {}),
         ],
         # Only a fresh release: the page is empty, nothing is installable
-        "cw-fake-all-fresh": [("1.0.0", FRESH, {})],
+        "fake-all-fresh": [("1.0.0", FRESH, {})],
         # Listed in upstream_cooldown_exclude: served straight from here, fresh release included
-        "cw-fake-excluded": [("1.0.0", OLD, {}), ("2.0.0", FRESH, {})],
+        "fake-excluded": [("1.0.0", OLD, {}), ("2.0.0", FRESH, {})],
         # Yanked file (PEP 592) and requires-python (PEP 503) must survive the rebuilt page
-        "cw-fake-yanked": [
+        "fake-yanked": [
             ("1.0.0", OLD, {"requires-python": ">=3.8"}),
             ("1.1.0", OLD, {"yanked": "broken release"}),
         ],
         # No upload time: the cooldown can't tell its age, so the file is dropped
-        "cw-fake-no-time": [("1.0.0", None, {})],
+        "fake-no-time": [("1.0.0", None, {})],
         # Also published to the private index by the test: the private files must win
-        "cw-fake-shadowed": [("9.9.9", OLD, {})],
-        "cw-fake-huge": [(f"0.0.{i}", OLD, {}) for i in range(HUGE_FILES)],
+        "fake-shadowed": [("9.9.9", OLD, {})],
+        "fake-huge": [(f"0.0.{i}", OLD, {}) for i in range(HUGE_FILES)],
     }
 
 
-ERROR_PROJECT = "cw-fake-error"  # upstream fails with 500
+ERROR_PROJECT = "fake-error"  # upstream fails with 500
 
 
 def normalize(name: str) -> str:
@@ -106,7 +106,7 @@ def file_entry(
     base_url: str, project: str, version: str, age, extra: dict, now
 ) -> dict:
     filename = wheel_name(project, version)
-    if project == "cw-fake-huge":
+    if project == "fake-huge":
         # Never downloaded; hashing thousands of real wheels would make the page too slow
         sha256 = hashlib.sha256(filename.encode()).hexdigest()
     else:
@@ -201,7 +201,7 @@ def handle(method: str, path: str, headers: dict, base_url: str, now=None) -> di
         return respond(200, project_html(data), "text/html", accept_encoding)
 
     if len(parts) == 2 and parts[0] == "files":
-        match = re.fullmatch(r"(cw_fake_[a-z_]+)-([0-9.]+)-py3-none-any\.whl", parts[1])
+        match = re.fullmatch(r"(fake_[a-z_]+)-([0-9.]+)-py3-none-any\.whl", parts[1])
         project = match and match.group(1).replace("_", "-")
         if project in project_files() and any(
             v == match.group(2) for v, _, _ in project_files()[project]

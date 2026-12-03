@@ -46,7 +46,7 @@ module "pypi" {
   upstream_enabled                    = true
   upstream_index_url                  = "${trimsuffix(aws_lambda_function_url.fake_upstream.function_url, "/")}/simple"
   upstream_cooldown_days              = local.cooldown_days
-  upstream_cooldown_exclude           = ["six", "cw-fake-excluded"]
+  upstream_cooldown_exclude           = ["six", "fake-excluded"]
   upload_enabled                      = true
 
   # Short index TTL so a re-run sees fresh uploads

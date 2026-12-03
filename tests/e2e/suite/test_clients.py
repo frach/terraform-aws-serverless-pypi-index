@@ -57,32 +57,32 @@ def test_install_private_package(client, cfg, published, tmp_path):
 @pytest.mark.parametrize("client", ["pip", "uv"])
 def test_install_picks_the_release_outside_the_cooldown(client, fake, tmp_path):
     python = venv(tmp_path)
-    result = run(*installer(client, python, fake), "cw-fake-cooldown")
+    result = run(*installer(client, python, fake), "fake-cooldown")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert installed_version(python, "cw_fake_cooldown") == "1.0.0"
+    assert installed_version(python, "fake_cooldown") == "1.0.0"
 
 
 @pytest.mark.parametrize("client", ["pip", "uv"])
 def test_pinning_a_release_in_cooldown_fails(client, fake, tmp_path):
     python = venv(tmp_path)
-    result = run(*installer(client, python, fake), "cw-fake-cooldown==2.0.0")
+    result = run(*installer(client, python, fake), "fake-cooldown==2.0.0")
     assert result.returncode != 0
-    assert installed_version(python, "cw_fake_cooldown") is None
+    assert installed_version(python, "fake_cooldown") is None
 
 
 def test_excluded_project_installs_the_latest(fake, tmp_path):
     python = venv(tmp_path)
-    result = run(*installer("pip", python, fake), "cw-fake-excluded")
+    result = run(*installer("pip", python, fake), "fake-excluded")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert installed_version(python, "cw_fake_excluded") == "2.0.0"
+    assert installed_version(python, "fake_excluded") == "2.0.0"
 
 
 @pytest.mark.parametrize("client", ["pip", "uv"])
 def test_yanked_release_is_skipped(client, fake, tmp_path):
     python = venv(tmp_path)
-    result = run(*installer(client, python, fake), "cw-fake-yanked")
+    result = run(*installer(client, python, fake), "fake-yanked")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert installed_version(python, "cw_fake_yanked") == "1.0.0"
+    assert installed_version(python, "fake_yanked") == "1.0.0"
 
 
 def test_poetry_add_private_package(cfg, published, tmp_path):

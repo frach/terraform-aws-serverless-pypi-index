@@ -33,10 +33,10 @@ TFDOCS          := $(BIN)/terraform-docs
 
 .DEFAULT_GOAL   := help
 
-# End-to-end test account: the maintainers' sandbox. Override for your own, e.g. make e2e E2E_PROFILE=my-sandbox
-E2E_PROFILE     ?= coldwheel-nonprod
+# End-to-end test account: an AWS profile of a sandbox account, e.g. make e2e E2E_PROFILE=my-sandbox
+E2E_PROFILE     ?= $(AWS_PROFILE)
 E2E_REGION      ?= eu-central-1
-E2E_ENV         := AWS_PROFILE=$(E2E_PROFILE) AWS_REGION=$(E2E_REGION)
+E2E_ENV         := $(if $(E2E_PROFILE),AWS_PROFILE=$(E2E_PROFILE)) AWS_REGION=$(E2E_REGION)
 
 # ==============================================================================
 # Setup
