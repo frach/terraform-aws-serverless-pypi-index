@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test: deploys the module from this checkout into a real AWS account,
-# runs the pytest suite in tests/e2e/suite (auth, uploads, index, cooldown against a fake upstream with
+# runs the pytest suite in tests/e2e/suite (auth, uploads, index, index policy, cooldown against a fake upstream with
 # known upload times, pip/uv/poetry/twine), then tears everything down.
 #
 # Usage:  scripts/e2e.sh [run|up|test|down]     (default: run = up + test + down)
@@ -71,6 +71,8 @@ run_tests() {
     E2E_UPLOAD_PASSWORD="upload-$E2E_PASSWORD" \
     E2E_FAKE_UPSTREAM=1 \
     E2E_COOLDOWN_DAYS="$(out cooldown_days)" \
+    E2E_POLICY_S3_BUCKET="$(out policy_s3_bucket)" \
+    E2E_POLICY_S3_KEY="$(out policy_s3_key)" \
     "$WORK/venv/bin/python" -m pytest "$E2E_DIR/suite" -p no:cacheprovider -ra ${PYTEST_ARGS:-}
 }
 

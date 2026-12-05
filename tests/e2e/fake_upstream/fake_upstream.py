@@ -60,6 +60,11 @@ def project_files() -> dict:
         # Also published to the private index by the test: the private files must win
         "fake-shadowed": [("9.9.9", OLD, {})],
         "fake-huge": [(f"0.0.{i}", OLD, {}) for i in range(HUGE_FILES)],
+        # Ruled by the index policy of tests/e2e/main.tf (suite/test_policy.py)
+        "fake-policy-version": [("1.0.0", OLD, {}), ("1.1.0", OLD, {})],
+        "fake-policy-blocked": [("1.0.0", OLD, {})],
+        "fake-policy-exempt": [("1.0.0", OLD, {}), ("2.0.0", FRESH, {})],
+        "fake-policy-change": [("1.0.0", OLD, {})],
     }
 
 

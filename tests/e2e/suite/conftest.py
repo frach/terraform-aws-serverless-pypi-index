@@ -9,6 +9,8 @@ deployment: this module (scripts/e2e.sh) or a module built on it.
     E2E_DISTRIBUTION_ID    CloudFront distribution to invalidate after an S3 publish
     E2E_FAKE_UPSTREAM      1 when upstream_index_url points at tests/e2e/fake_upstream (enables exact cooldown tests)
     E2E_COOLDOWN_DAYS      upstream_cooldown_days of the deployment (0 = no cooldown)
+    E2E_POLICY_S3_BUCKET   bucket of the index policy with the rules of tests/e2e/main.tf (enables policy tests)
+    E2E_POLICY_S3_KEY      key of the index policy (default policy.json); the suite rewrites it and restores it
 """
 
 import os
@@ -39,6 +41,8 @@ class Config:
     distribution_id: Optional[str]
     fake_upstream: bool
     cooldown_days: int
+    policy_bucket: Optional[str]
+    policy_key: str
 
     @property
     def base_url(self) -> str:
@@ -76,6 +80,8 @@ def cfg() -> Config:
         distribution_id=os.environ.get("E2E_DISTRIBUTION_ID") or None,
         fake_upstream=os.environ.get("E2E_FAKE_UPSTREAM") == "1",
         cooldown_days=int(os.environ.get("E2E_COOLDOWN_DAYS", "0")),
+        policy_bucket=os.environ.get("E2E_POLICY_S3_BUCKET") or None,
+        policy_key=os.environ.get("E2E_POLICY_S3_KEY") or "policy.json",
     )
 
 
@@ -101,6 +107,15 @@ def fake(cfg) -> Config:
     if not 1 <= cfg.cooldown_days < 29:
         pytest.skip("fake upstream projects assume a cooldown of 1-28 days")
     return cfg
+
+
+@pytest.fixture
+def policy(fake) -> Config:
+    if not fake.policy_bucket:
+        pytest.skip(
+            "needs the index policy of tests/e2e/main.tf (E2E_POLICY_S3_BUCKET)"
+        )
+    return fake
 
 
 def wait_until(check, timeout: float = 90, interval: float = 3):
