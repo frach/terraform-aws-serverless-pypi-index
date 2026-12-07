@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changes
+
+* The architecture diagram shows the upload path (`/upload/`, the upload Lambda, its credentials, the invalidation) and the optional index policy file.
+
 ## [0.5.0] - 2026-12-07
 
 ### Features
