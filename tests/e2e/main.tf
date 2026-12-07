@@ -33,7 +33,8 @@ variable "name" {
 data "aws_caller_identity" "current" {}
 
 locals {
-  cooldown_days = 7
+  cooldown_days    = 7
+  policy_cache_ttl = 10
 }
 
 module "pypi" {
@@ -55,6 +56,10 @@ module "pypi" {
   # Fixed name, so the CI role (aws-foundations, github-e2e) can be limited to the e2e buckets
   s3_bucket_name   = "${var.name}-${data.aws_caller_identity.current.account_id}"
   s3_force_destroy = true
+
+  policy_s3_bucket = aws_s3_bucket.policy.id
+  policy_s3_key    = aws_s3_object.policy.key
+  policy_cache_ttl = local.policy_cache_ttl
 }
 
 output "index_url" {
@@ -87,6 +92,48 @@ output "fake_upstream_url" {
 
 output "cooldown_days" {
   value = local.cooldown_days
+}
+
+output "policy_s3_bucket" {
+  value = aws_s3_bucket.policy.id
+}
+
+output "policy_s3_key" {
+  value = aws_s3_object.policy.key
+}
+
+# ------------------------------------------------------------------------------
+# Index policy for the fake-policy-* projects (suite/test_policy.py).
+# The suite rewrites the object during the run and restores it afterwards.
+# ------------------------------------------------------------------------------
+
+resource "aws_s3_bucket" "policy" {
+  bucket        = "${var.name}-policy-${data.aws_caller_identity.current.account_id}"
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_public_access_block" "policy" {
+  bucket                  = aws_s3_bucket.policy.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_object" "policy" {
+  bucket       = aws_s3_bucket.policy.id
+  key          = "policy.json"
+  content_type = "application/json"
+  content = jsonencode({
+    version = 1
+    blocked = {
+      "fake-policy-version" = { versions = ["1.1.0"], reason = "Test block" }
+      "fake-policy-blocked" = { versions = "*", reason = "Malicious <test> package" }
+    }
+    cooldown_exempt = {
+      "fake-policy-exempt" = "*"
+    }
+  })
 }
 
 # ------------------------------------------------------------------------------

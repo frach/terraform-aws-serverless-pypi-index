@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test: deploys the module from this checkout into a real AWS account,
-# runs the pytest suite in tests/e2e/suite (auth, uploads, index, cooldown against a fake upstream with
+# runs the pytest suite in tests/e2e/suite (auth, uploads, index, index policy, cooldown against a fake upstream with
 # known upload times, pip/uv/poetry/twine), then tears everything down.
 #
 # Usage:  scripts/e2e.sh [run|up|test|down]     (default: run = up + test + down)
@@ -55,7 +55,22 @@ up() {
   aws cloudfront wait distribution-deployed --id "$(out cloudfront_distribution_id)"
 }
 
+# A new *.cloudfront.net name can take a few minutes more to resolve, and a resolver that was asked too early
+# caches the miss (macOS does), so the suite waits until the name resolves here.
+wait_for_dns() {
+  local host
+  host="$(out index_url | sed -E 's#^https://([^/]+).*#\1#')"
+  log "Waiting for $host to resolve"
+  for _ in $(seq 1 60); do
+    python3 -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], 443)' "$host" 2>/dev/null && return 0
+    sleep 10
+  done
+  echo "$host still doesn't resolve after 10 minutes" >&2
+  return 1
+}
+
 run_tests() {
+  wait_for_dns
   log "Installing the test clients (pytest, twine, uv, poetry)"
   python3 -m venv "$WORK/venv"
   "$WORK/venv/bin/pip" -q install --upgrade pip
@@ -71,6 +86,8 @@ run_tests() {
     E2E_UPLOAD_PASSWORD="upload-$E2E_PASSWORD" \
     E2E_FAKE_UPSTREAM=1 \
     E2E_COOLDOWN_DAYS="$(out cooldown_days)" \
+    E2E_POLICY_S3_BUCKET="$(out policy_s3_bucket)" \
+    E2E_POLICY_S3_KEY="$(out policy_s3_key)" \
     "$WORK/venv/bin/python" -m pytest "$E2E_DIR/suite" -p no:cacheprovider -ra ${PYTEST_ARGS:-}
 }
 
