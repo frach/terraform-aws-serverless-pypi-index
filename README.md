@@ -31,7 +31,7 @@ provider "aws" {
 
 module "pypi" {
   source  = "frach/serverless-pypi-index/aws"
-  version = "~> 0.4"
+  version = "~> 0.5"
 
   auth_enabled     = true
   upstream_enabled = true
@@ -80,7 +80,7 @@ auth, Lambda@Edge only runs on index cache misses and no secret is created.
 ```hcl
 module "pypi" {
   source  = "frach/serverless-pypi-index/aws"
-  version = "~> 0.4"
+  version = "~> 0.5"
 
   cloudfront_aliases             = ["pypi.example.com"]
   cloudfront_acm_certificate_arn = aws_acm_certificate.pypi.arn # must be in us-east-1
@@ -98,7 +98,7 @@ module "pypi" {
 ```hcl
 module "pypi" {
   source  = "frach/serverless-pypi-index/aws"
-  version = "~> 0.4"
+  version = "~> 0.5"
 
   auth_enabled = true
   auth_credentials = {
@@ -119,7 +119,7 @@ module "pypi" {
 ```hcl
 module "pypi" {
   source  = "frach/serverless-pypi-index/aws"
-  version = "~> 0.4"
+  version = "~> 0.5"
 
   upstream_enabled          = true
   upstream_index_url        = "https://pypi.org/simple" # default
@@ -224,7 +224,7 @@ With `upload_enabled = true`, the index accepts uploads at the `upload_url` outp
 ```hcl
 module "pypi" {
   source  = "frach/serverless-pypi-index/aws"
-  version = "~> 0.4"
+  version = "~> 0.5"
 
   upload_enabled = true
   # Or leave it empty and put {"<user>": "<password>"} into the upload_secret_name secret yourself
