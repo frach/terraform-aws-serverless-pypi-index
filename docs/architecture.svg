@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc" xmlns:c2pa="http://c2pa.org/manifest">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 640" width="1000" height="640" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">serverless-pypi-index architecture</title>
-  <desc id="desc">pip, uv or Poetry call CloudFront. A viewer-request Lambda@Edge checks Basic Auth against Secrets Manager. Cache misses on /simple/ go to an origin-request Lambda@Edge that builds the PEP 503 page from the S3 listing or forwards unknown packages to pypi.org. Package files come straight from S3 through Origin Access Control.</desc>
+  <desc id="desc">pip, uv or Poetry call CloudFront. A viewer-request Lambda@Edge checks Basic Auth against Secrets Manager. Cache misses on /simple/ go to an origin-request Lambda@Edge that reads an optional policy file and builds the PEP 503 page from the S3 listing or from pypi.org. Package files come straight from S3 through Origin Access Control. Uploads from twine, uv publish or Poetry go through CloudFront at /upload/ to a regional upload Lambda, which checks its own credentials, writes the file to S3 only if it does not exist yet and invalidates the index pages.</desc>
   <style>
     :root { --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #59636e; --edge: #f6f8fa; --edge-stroke: #d1d9e0;
             --box: #ffffff; --cf: #8c4fff; --lambda: #ed7100; --s3: #3f8624; --sec: #dd344c; --ext: #0969da; }
@@ -24,14 +24,19 @@
     </marker>
   </defs>
 
-  <rect class="bg" width="1000" height="540" rx="12"/>
+  <rect class="bg" width="1000" height="640" rx="12"/>
 
   <!-- CloudFront edge -->
-  <rect class="edge" x="200" y="30" width="530" height="370" rx="14"/>
+  <rect class="edge" x="200" y="30" width="530" height="470" rx="14"/>
   <text x="222" y="58" style="fill: var(--cf); font-size: 15px; font-weight: 700;">Amazon CloudFront</text>
   <text class="s" x="222" y="76">edge locations, HTTPS only, security headers</text>
 
-  <!-- Client -->
+  <!-- Secrets Manager (read) -->
+  <rect class="box" x="20" y="60" width="150" height="76" rx="10" style="stroke: var(--sec);"/>
+  <text class="t" x="95" y="92" text-anchor="middle">Secrets Manager</text>
+  <text class="s" x="95" y="112" text-anchor="middle">read credentials</text>
+
+  <!-- Read client -->
   <rect class="box" x="20" y="185" width="150" height="80" rx="10" style="stroke: var(--line);"/>
   <text class="t" x="95" y="219" text-anchor="middle">pip / uv / Poetry</text>
   <text class="s" x="95" y="239" text-anchor="middle">--index-url …/simple/</text>
@@ -49,56 +54,104 @@
   <text class="s" x="485" y="239" text-anchor="middle">pages + files</text>
 
   <!-- Origin-request -->
-  <rect class="box" x="580" y="70" width="135" height="110" rx="10" style="stroke: var(--lambda);"/>
-  <text class="t" x="647" y="98" text-anchor="middle">Lambda@Edge</text>
-  <text class="s" x="647" y="117" text-anchor="middle">origin-request</text>
-  <text class="s" x="647" y="135" text-anchor="middle">builds PEP 503</text>
-  <text class="s" x="647" y="151" text-anchor="middle">/simple/ pages</text>
-
-  <!-- Secrets Manager -->
-  <rect class="box" x="225" y="440" width="165" height="76" rx="10" style="stroke: var(--sec);"/>
-  <text class="t" x="307" y="472" text-anchor="middle">Secrets Manager</text>
-  <text class="s" x="307" y="492" text-anchor="middle">{"user": "password"}</text>
+  <rect class="box" x="580" y="60" width="135" height="140" rx="10" style="stroke: var(--lambda);"/>
+  <text class="t" x="647" y="90" text-anchor="middle">Lambda@Edge</text>
+  <text class="s" x="647" y="109" text-anchor="middle">origin-request</text>
+  <text class="s" x="647" y="127" text-anchor="middle">builds PEP 503</text>
+  <text class="s" x="647" y="143" text-anchor="middle">/simple/ pages,</text>
+  <text class="s" x="647" y="159" text-anchor="middle">applies cooldown</text>
+  <text class="s" x="647" y="175" text-anchor="middle">and policy</text>
 
   <!-- pypi.org -->
-  <rect class="box" x="780" y="40" width="200" height="80" rx="10" style="stroke: var(--ext);"/>
-  <text class="t" x="880" y="74" text-anchor="middle">pypi.org/simple</text>
-  <text class="s" x="880" y="94" text-anchor="middle">fallback (optional)</text>
+  <rect class="box" x="780" y="30" width="200" height="70" rx="10" style="stroke: var(--ext);"/>
+  <text class="t" x="880" y="60" text-anchor="middle">pypi.org/simple</text>
+  <text class="s" x="880" y="80" text-anchor="middle">fallback (optional)</text>
+
+  <!-- Policy file -->
+  <rect class="box" x="780" y="120" width="200" height="80" rx="10" style="stroke: var(--s3);"/>
+  <text class="t" x="880" y="148" text-anchor="middle">S3 policy file</text>
+  <text class="s" x="880" y="167" text-anchor="middle">blocked, allowed, exempt</text>
+  <text class="s" x="880" y="184" text-anchor="middle">versions (optional)</text>
 
   <!-- S3 -->
-  <rect class="box" x="780" y="235" width="200" height="90" rx="10" style="stroke: var(--s3);"/>
-  <text class="t" x="880" y="267" text-anchor="middle">Amazon S3</text>
-  <text class="s" x="880" y="287" text-anchor="middle">&lt;package&gt;/&lt;file&gt;.whl</text>
-  <text class="s" x="880" y="305" text-anchor="middle">private, read via OAC</text>
+  <rect class="box" x="780" y="230" width="200" height="90" rx="10" style="stroke: var(--s3);"/>
+  <text class="t" x="880" y="262" text-anchor="middle">Amazon S3</text>
+  <text class="s" x="880" y="282" text-anchor="middle">&lt;package&gt;/&lt;file&gt;.whl</text>
+  <text class="s" x="880" y="300" text-anchor="middle">private, read via OAC</text>
 
-  <!-- Arrows -->
+  <!-- Upload client -->
+  <rect class="box" x="20" y="390" width="150" height="80" rx="10" style="stroke: var(--line);"/>
+  <text class="t" x="95" y="418" text-anchor="middle">twine / uv /</text>
+  <text class="t" x="95" y="437" text-anchor="middle">Poetry publish</text>
+  <text class="s" x="95" y="456" text-anchor="middle">…/upload/</text>
+
+  <!-- Upload behavior -->
+  <rect class="box" x="225" y="385" width="165" height="90" rx="10" style="stroke: var(--cf);"/>
+  <text class="t" x="307" y="413" text-anchor="middle">/upload/*</text>
+  <text class="s" x="307" y="432" text-anchor="middle">not cached,</text>
+  <text class="s" x="307" y="448" text-anchor="middle">no edge functions</text>
+
+  <!-- Upload Lambda -->
+  <rect class="box" x="780" y="380" width="200" height="120" rx="10" style="stroke: var(--lambda);"/>
+  <text class="t" x="880" y="408" text-anchor="middle">Lambda (upload)</text>
+  <text class="s" x="880" y="427" text-anchor="middle">regional, function URL</text>
+  <text class="s" x="880" y="445" text-anchor="middle">checks upload password,</text>
+  <text class="s" x="880" y="461" text-anchor="middle">validates name and hashes,</text>
+  <text class="s" x="880" y="477" text-anchor="middle">never overwrites</text>
+
+  <!-- Secrets Manager (upload) -->
+  <rect class="box" x="780" y="545" width="200" height="70" rx="10" style="stroke: var(--sec);"/>
+  <text class="t" x="880" y="574" text-anchor="middle">Secrets Manager</text>
+  <text class="s" x="880" y="594" text-anchor="middle">upload credentials</text>
+
+  <!-- Arrows: read path -->
   <path class="a" d="M170,225 L223,225"/>
   <text class="lbl" x="196" y="215" text-anchor="middle">HTTPS</text>
 
-  <path class="a d" d="M300,277 L300,438" marker-start="url(#arrow)"/>
-  <text class="lbl" x="310" y="362">credentials,</text>
-  <text class="lbl" x="310" y="378">cached in memory</text>
+  <path class="a d" d="M300,173 L300,110 L172,110" marker-start="url(#arrow)"/>
+  <text class="lbl" x="308" y="140">credentials,</text>
+  <text class="lbl" x="308" y="156">cached in memory</text>
   <text class="lbl" x="232" y="300" style="fill: var(--sec);">401 if wrong</text>
 
   <path class="a" d="M390,225 L423,225"/>
 
-  <path class="a" d="M485,185 L485,125 L578,125"/>
+  <path class="a" d="M485,185 L485,130 L578,130"/>
   <text class="lbl" x="477" y="150" text-anchor="end">miss on</text>
   <text class="lbl" x="477" y="164" text-anchor="end">/simple/*</text>
 
-  <path class="a" d="M715,100 L778,85"/>
-  <text class="lbl" x="722" y="78">unknown</text>
-  <text class="lbl" x="722" y="64">package</text>
+  <path class="a" d="M715,85 L778,68"/>
+  <text class="lbl" x="722" y="44">unknown</text>
+  <text class="lbl" x="722" y="58">package</text>
 
-  <path class="a" d="M715,160 L750,160 L750,255 L778,255"/>
-  <text class="lbl" x="744" y="200" text-anchor="end">list</text>
-  <text class="lbl" x="744" y="214" text-anchor="end">objects</text>
+  <path class="a d" d="M715,140 L778,155"/>
+  <text class="lbl" x="737" y="136">rules</text>
 
-  <path class="a" d="M545,245 L778,295"/>
-  <text class="lbl" x="575" y="285">miss on a</text>
-  <text class="lbl" x="575" y="299">package file</text>
+  <path class="a" d="M715,185 L750,185 L750,265 L778,265"/>
+  <text class="lbl" x="744" y="215" text-anchor="end">list</text>
+  <text class="lbl" x="744" y="229" text-anchor="end">objects</text>
+
+  <path class="a" d="M545,240 L778,290"/>
+  <text class="lbl" x="575" y="282">miss on a</text>
+  <text class="lbl" x="575" y="296">package file</text>
+
+  <!-- Arrows: upload path -->
+  <path class="a" d="M170,430 L223,430"/>
+  <text class="lbl" x="196" y="420" text-anchor="middle">POST</text>
+
+  <path class="a" d="M390,430 L778,430"/>
+  <text class="lbl" x="584" y="420" text-anchor="middle">forwarded to the function URL</text>
+
+  <path class="a" d="M880,380 L880,322"/>
+  <text class="lbl" x="888" y="346">PutObject,</text>
+  <text class="lbl" x="888" y="360">If-None-Match: *</text>
+
+  <path class="a d" d="M800,380 L800,350 L560,350 L560,255 L547,255"/>
+  <text class="lbl" x="572" y="370">invalidates /simple/ pages</text>
+
+  <path class="a d" d="M880,502 L880,543" marker-start="url(#arrow)"/>
 
   <!-- Footnote -->
-  <text class="s" x="420" y="470">Only index cache misses run the origin-request function.</text>
-  <text class="s" x="420" y="488">Package files are served from the cache or straight from S3.</text>
-<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo4M2Q5ODBiNS02NTQ3LTRlY2QtOGZlMi05Nzk1YThmYTk5MjAAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaDTtudKXpNLiaZtGLM24owgAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDo5MWM3NTFmNy1iZmY2LTQ1YTItYWEwZS04NjYzN2Q0MTZjOThscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoGxoLah0rhj9ory/eHNFtqwAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggUmYz4B0bYZdVRUccLh3p+KAMe6CaAKfD9NMqRxHf4PmkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaDkwnyK3yQkETbvjs+JUTEwAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIOYDnJKQel+ogUl8fpnPSHOdo5tvjrfeZUk+FEzy13o6ZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GRdfZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjgzZDk4MGI1LTY1NDctNGVjZC04ZmUyLTk3OTVhOGZhOTkyMC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjJlNzBlNWY2LTVjMzAtNDI3My05MDQ0LTQyOGUzYWI1Y2VhNXJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBSZjPgHRthl1VFRxwuHen4oAx7oJoAp8P00ypHEd/g+aJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggacqUuf3G8IUoi6wJ7keJqp+XVZVXJfe2iHb0PKfy1V6iY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggSIgyKZRhuU9Z19pB4b+ApEhnRpfiN9Hpn3K0A3xQdVp0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQEiCfHwtp7fZL+4WpOLw6jEA/8ToOJREH1tAgU0BILbrOhtnBZgOLu4L6PqwndUNoTWjVmE3rGYDac2t6wLFHko=</c2pa:manifest></metadata></svg>
+  <text class="s" x="220" y="540">Only index cache misses run the origin-request function.</text>
+  <text class="s" x="220" y="558">Package files are served from the cache or straight from S3.</text>
+  <text class="s" x="220" y="576">Uploads skip the edge functions and use separate credentials.</text>
+</svg>
