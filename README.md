@@ -16,7 +16,7 @@ always-on compute.
   can't take over a private name.
 - **Guardrails for pypi.org.** Optional cooldown for brand-new releases and a policy file to block versions without a deploy.
 
-![Architecture: pip calls CloudFront; Lambda@Edge checks Basic Auth against Secrets Manager and builds /simple/ pages from S3, an optional policy file and pypi.org; package files come from S3 through OAC; uploads go through CloudFront to a regional Lambda that writes to S3 without overwriting and invalidates the index](https://raw.githubusercontent.com/frach/terraform-aws-serverless-pypi-index/main/docs/architecture.svg)
+![How it works: laptops and CI use one URL served by CloudFront and Lambda@Edge in your AWS account; your packages come from S3, everything else is proxied from pypi.org](https://raw.githubusercontent.com/frach/terraform-aws-serverless-pypi-index/main/docs/overview.svg)
 
 ## Features
 
@@ -60,7 +60,7 @@ once in an account. `tags` are added to every resource that supports them.
 
 ## Architecture
 
-How a request moves through the diagram above:
+![Architecture: pip calls CloudFront; Lambda@Edge checks Basic Auth against Secrets Manager and builds /simple/ pages from S3, an optional policy file and pypi.org; package files come from S3 through OAC; uploads go through CloudFront to a regional Lambda that writes to S3 without overwriting and invalidates the index](https://raw.githubusercontent.com/frach/terraform-aws-serverless-pypi-index/main/docs/architecture.svg)
 
 1. With `auth_enabled = true`, a viewer-request function checks Basic Auth on every request, cache hits included.
    Credentials are read from Secrets Manager and cached in memory for `auth_cache_ttl` seconds.
