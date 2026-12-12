@@ -2,11 +2,21 @@
 
 [![CI](https://github.com/frach/terraform-aws-serverless-pypi-index/actions/workflows/ci.yml/badge.svg)](https://github.com/frach/terraform-aws-serverless-pypi-index/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/frach/terraform-aws-serverless-pypi-index)](https://github.com/frach/terraform-aws-serverless-pypi-index/releases)
+[![Terraform Registry](https://img.shields.io/badge/terraform-registry-7B42BC?logo=terraform)](https://registry.terraform.io/modules/frach/serverless-pypi-index/aws)
 [![License](https://img.shields.io/github/license/frach/terraform-aws-serverless-pypi-index)](LICENSE)
 
 Terraform module for a private Python package index (PEP 503) on AWS. Packages are stored in S3 and served through CloudFront;
 a Lambda@Edge function builds the `/simple/` pages from the bucket listing. It works with pip, uv and Poetry and has no
 always-on compute.
+
+- **No servers to run.** S3, CloudFront and Lambda@Edge only, about $0.60 a month for a small team. Nothing to patch.
+- **No AWS credentials on clients.** Plain Basic Auth in `pip.conf`, `.netrc` or a CI secret, instead of 12-hour
+  CodeArtifact tokens.
+- **One URL for private and public packages.** With the pypi.org fallback, your packages always win, so a public package
+  can't take over a private name.
+- **Guardrails for pypi.org.** Optional cooldown for brand-new releases and a policy file to block versions without a deploy.
+
+![How it works: laptops and CI use one URL served by CloudFront and Lambda@Edge in your AWS account; your packages come from S3, everything else is proxied from pypi.org](https://raw.githubusercontent.com/frach/terraform-aws-serverless-pypi-index/main/docs/overview.svg)
 
 ## Features
 
