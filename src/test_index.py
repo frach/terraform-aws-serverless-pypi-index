@@ -55,8 +55,21 @@ def basic_auth_headers(username: str, password: str) -> dict:
 
 
 def mock_listing(mock_s3, contents=MOCK_S3_CONTENTS):
-    """Make the mocked S3 paginator yield the given objects as a single page."""
-    mock_s3.get_paginator.return_value.paginate.return_value = [{"Contents": contents}]
+    """Make the mocked S3 paginator list these objects, two entries a page."""
+
+    def paginate(Bucket, Prefix="", Delimiter=""):
+        keys = [c["Key"] for c in contents if c["Key"].startswith(Prefix)]
+        if Delimiter:
+            folders = sorted({k.split("/")[0] + "/" for k in keys if "/" in k})
+            entries, kind = [{"Prefix": f} for f in folders], "CommonPrefixes"
+        else:
+            entries, kind = [{"Key": k} for k in keys], "Contents"
+        return [
+            {kind: entries[i : i + 2]} if entries else {}
+            for i in range(0, max(len(entries), 1), 2)
+        ]
+
+    mock_s3.get_paginator.return_value.paginate.side_effect = paginate
 
 
 @pytest.fixture(autouse=True)
@@ -472,6 +485,29 @@ def test_file_version(filename, project, version):
     assert index.file_version(filename, project) == version
 
 
+@pytest.mark.parametrize(
+    "blocked, filename, expected",
+    [
+        ("1.0", "foo-1.0.0-py3-none-any.whl", True),
+        ("1.0.0", "foo-1.tar.gz", True),
+        ("1.0.0-rc1", "foo-1.0.0rc1-py3-none-any.whl", True),
+        ("2.0.0-beta.1", "foo-2.0b1.tar.gz", True),
+        ("1.0-1", "foo-1.0.post1.tar.gz", True),
+        ("1.0.dev1", "foo-1.0dev01.tar.gz", True),
+        ("1.0", "foo-1.0.1.tar.gz", False),
+        ("1.0", "foo-1.0rc1.tar.gz", False),
+        ("1.0", "foo-1!1.0.tar.gz", False),
+        ("1.0", "foo-10.tar.gz", False),
+        ("nightly", "foo-nightly.tar.gz", True),
+    ],
+)
+def test_a_block_matches_every_spelling_of_a_version(blocked, filename, expected):
+    policy = index.compile_policy(
+        {"version": 1, "blocked": {"foo": {"versions": [blocked]}}}
+    )
+    assert index.is_blocked(policy["rules"]["foo"], filename, "foo") is expected
+
+
 def test_compile_policy_rejects_malformed_files():
     for bad in [
         [],
@@ -499,8 +535,10 @@ def test_compile_policy_normalizes_names_and_versions():
         }
     )
     assert policy["rules"]["py-crypto-utils"]["blocked_all"]
-    assert policy["rules"]["x"]["blocked_versions"] == {"1.0"}
-    assert policy["rules"]["requests"]["exempt_versions"] == {"2.32.5"}
+    assert policy["rules"]["x"]["blocked_versions"] == {index.version_id("1")}
+    assert policy["rules"]["requests"]["exempt_versions"] == {
+        index.version_id("2.32.5")
+    }
     assert policy["allowed"] == {"django"}
 
 
@@ -676,3 +714,257 @@ def test_no_policy_configured_reads_nothing(mock_s3, setup_test_environment):
     mock_listing(mock_s3)
     handler(create_cloudfront_event("/simple/six/"), None)
     mock_s3.get_object.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "path, status",
+    [
+        ("evil%2Dpkg", "403"),
+        ("evil%2dpkg", "403"),
+        ("%65vil-pkg", "403"),
+        ("evil%252Dpkg", "404"),
+        ("evil-pkg%2F..", "404"),
+        ("%2e%2e", "404"),
+        ("evil-p%E2%84%AAg", "404"),  # the Kelvin sign, k in lower case
+        ("evil-pkg%0a", "404"),
+    ],
+)
+@patch("index.s3_client")
+def test_an_encoded_name_does_not_pass_the_policy(
+    mock_s3, path, status, setup_test_environment
+):
+    mock_listing(mock_s3)
+    use_policy(mock_s3, {"version": 1, "blocked": {"evil-pkg": {"versions": "*"}}})
+    with patch.object(index, "UPSTREAM_ENABLED", True):
+        response = handler(create_cloudfront_event(f"/simple/{path}/"), None)
+    assert response["status"] == status
+
+
+@patch("index.s3_client")
+def test_an_encoded_private_name_is_not_looked_up_upstream(
+    mock_s3, setup_test_environment
+):
+    mock_listing(mock_s3)
+    with patch.object(index, "UPSTREAM_ENABLED", True):
+        response = handler(create_cloudfront_event("/simple/some%2Dother-pkg/"), None)
+    assert response["status"] == "200" and "some_other_pkg-1.0.0" in response["body"]
+
+
+@patch("index.s3_client")
+def test_only_the_files_of_the_package_are_listed(mock_s3, setup_test_environment):
+    mock_listing(mock_s3)
+    handler(create_cloudfront_event("/simple/flask-sqlalchemy/"), None)
+    calls = mock_s3.get_paginator.return_value.paginate.call_args_list
+    assert [c.kwargs for c in calls] == [
+        {"Bucket": index.BUCKET_NAME, "Delimiter": "/"},
+        {"Bucket": index.BUCKET_NAME, "Prefix": "Flask_SQLAlchemy/"},
+    ]
+
+
+@patch("index.s3_client")
+def test_an_empty_folder_is_not_a_package(mock_s3, setup_test_environment):
+    mock_listing(mock_s3, [{"Key": "requests/"}])
+    response = handler(create_cloudfront_event("/simple/requests/"), None)
+    assert response["status"] == "404"
+
+
+@patch("index.s3_client")
+def test_a_package_with_thousands_of_files_fits(mock_s3, setup_test_environment):
+    files = [{"Key": f"big/big-1.0.{i}-py3-none-any.whl"} for i in range(12000)]
+    mock_listing(mock_s3, files)
+    gzipped = {"accept-encoding": [{"key": "Accept-Encoding", "value": "gzip"}]}
+    response = handler(create_cloudfront_event("/simple/big/", headers=gzipped), None)
+    page = gzip.decompress(base64.b64decode(response["body"])).decode()
+    assert response["status"] == "200" and page.count("<a href") == 12000
+    assert handler(create_cloudfront_event("/simple/big/"), None)["status"] == "502"
+
+
+@patch("index.secrets_client")
+def test_an_outage_of_the_secret_is_not_asked_about_on_every_request(
+    mock_sm, setup_test_environment
+):
+    mock_sm.get_secret_value.return_value = {"SecretString": '{"ci": "pw"}'}
+    request = create_cloudfront_event(
+        "/simple/", "viewer-request", basic_auth_headers("ci", "pw")
+    )
+    with patch.object(index, "AUTH_ENABLED", True):
+        assert "status" not in handler(request, None)
+        index._credentials_cache["expires_at"] = 0
+        mock_sm.get_secret_value.side_effect = Exception("timeout")
+        for _ in range(3):
+            assert "status" not in handler(request, None)
+    assert mock_sm.get_secret_value.call_count == 2
+
+
+@patch("index.secrets_client")
+def test_an_empty_password_is_no_login(mock_sm, setup_test_environment):
+    mock_sm.get_secret_value.return_value = {"SecretString": '{"ci": ""}'}
+    request = create_cloudfront_event(
+        "/simple/", "viewer-request", basic_auth_headers("ci", "")
+    )
+    with patch.object(index, "AUTH_ENABLED", True):
+        assert handler(request, None)["status"] == "401"
+
+
+def test_two_spellings_of_a_name_add_up_in_the_policy():
+    rules = index.compile_policy(
+        {
+            "version": 1,
+            "blocked": {
+                "My_Pkg": {"versions": "*"},
+                "my-pkg": {"versions": ["1.0"]},
+                "Other.Pkg": {"versions": ["1.0"]},
+                "other-pkg": {"versions": ["2.0"]},
+            },
+            "cooldown_exempt": {"Other.Pkg": ["3.0"], "other-pkg": ["4.0"]},
+        }
+    )["rules"]
+    assert rules["my-pkg"]["blocked_all"]
+    other = rules["other-pkg"]
+    assert other["blocked_versions"] == {index.version_id(v) for v in ("1.0", "2.0")}
+    assert other["exempt_versions"] == {index.version_id(v) for v in ("3.0", "4.0")}
+
+
+@pytest.mark.parametrize(
+    "filename, blocked",
+    [
+        ("foo-1.0_1-py3-none-any.whl", True),
+        ("foo-1.0.win32.exe", True),
+        ("foo-1.0.post1.tar.gz", True),
+        ("foo-1.0.tar.gz", False),
+    ],
+)
+def test_files_with_an_odd_version_are_blocked(filename, blocked):
+    rules = index.compile_policy(
+        {"version": 1, "blocked": {"foo": {"versions": ["1.0.post1"]}}}
+    )["rules"]
+    assert index.is_blocked(rules["foo"], filename, "foo") is blocked
+
+
+def test_a_strange_upload_time_hides_only_its_file():
+    now = datetime(2026, 1, 31, tzinfo=timezone.utc)
+    files = [
+        upstream_file("a-1.0.tar.gz", "2025-01-01T00:00:00Z"),
+        upstream_file("a-1.1.tar.gz", "2025-01-01T00:00:00"),  # no zone: UTC
+        upstream_file("a-1.2.tar.gz", "yesterday"),
+        upstream_file("a-1.3.tar.gz", 1735689600),
+    ]
+    with patch.object(index, "UPSTREAM_COOLDOWN_DAYS", 7):
+        kept = [f["filename"] for f in index.filter_cooldown(files, now)]
+    assert kept == ["a-1.0.tar.gz", "a-1.1.tar.gz"]
+
+
+def test_relative_upstream_addresses_lead_to_the_upstream():
+    with patch.object(
+        index, "UPSTREAM_INDEX_URL", "https://up.example.com/root/simple"
+    ):
+        page = index.generate_upstream_html(
+            "Foo", [{"filename": "foo-1.0.whl", "url": "../../files/foo-1.0.whl"}]
+        )
+    assert 'href="https://up.example.com/root/files/foo-1.0.whl"' in page
+
+
+def test_clients_give_up_before_the_function_does():
+    config = index.CLIENT_CONFIG
+    longest = (config.connect_timeout + config.read_timeout) * config.retries[
+        "total_max_attempts"
+    ]
+    assert longest <= 6 and config.read_timeout < 5
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Basic", "Basic %%%", "Bearer Y2k6c2VjcmV0", "Basic Y2k=", "Basic bm9uZTpub25l"],
+)
+@patch("index.secrets_client")
+def test_malformed_credentials_are_rejected(mock_sm, setup_test_environment, value):
+    index.AUTH_ENABLED = True
+    mock_sm.get_secret_value.return_value = {"SecretString": '{"ci": "secret"}'}
+    headers = {"authorization": [{"key": "Authorization", "value": value}]}
+    event = create_cloudfront_event("/simple/", "viewer-request", headers)
+    assert handler(event, None)["status"] == "401"
+
+
+@patch("index.secrets_client")
+def test_a_secret_that_is_not_an_object_fails_closed(mock_sm, setup_test_environment):
+    index.AUTH_ENABLED = True
+    mock_sm.get_secret_value.return_value = {"SecretString": '["ci"]'}
+    event = create_cloudfront_event(
+        "/simple/", "viewer-request", basic_auth_headers("ci", "secret")
+    )
+    assert handler(event, None)["status"] == "503"
+
+
+@pytest.mark.parametrize("gz", [False, True])
+def test_fetch_upstream_project(setup_test_environment, gz):
+    raw = json.dumps({"files": []}).encode()
+    headers = {"Content-Type": "application/vnd.pypi.simple.v1+json"}
+    if gz:
+        raw, headers["Content-Encoding"] = gzip.compress(raw), "gzip"
+    with patch("index.urllib.request.urlopen") as urlopen:
+        resp = urlopen.return_value.__enter__.return_value
+        resp.read.return_value, resp.headers = raw, headers
+        assert index.fetch_upstream_project("requests") == {"files": []}
+        headers["Content-Type"] = "text/html"
+        with pytest.raises(ValueError):
+            index.fetch_upstream_project("requests")
+
+
+@patch("index.fetch_upstream_project")
+def test_file_attributes_are_kept(mock_fetch, setup_test_environment):
+    digest = "a" * 64
+    extras = [
+        {"requires-python": ">=3.9"},
+        {"yanked": 'bad "build"'},
+        {"yanked": True},
+        {"yanked": False},
+        {"core-metadata": {"sha256": digest}},
+        {"dist-info-metadata": True},
+        {"core-metadata": False},
+    ]
+    mock_fetch.return_value = {
+        "files": [
+            {"filename": f"p-{i}.tar.gz", "url": f"https://f.example/p-{i}.tar.gz", **e}
+            for i, e in enumerate(extras)
+        ]
+    }
+    request = create_cloudfront_event("/simple/p/")["Records"][0]["cf"]["request"]
+    result = index.upstream_filtered_response(request, "p", cooldown=False)
+    lines = [l for l in result["body"].splitlines() if "<a " in l]
+    metadata = f'data-core-metadata="sha256={digest}"'
+    expected = [
+        'data-requires-python="&gt;=3.9"',
+        'data-yanked="bad &quot;build&quot;"',
+        'data-yanked=""',
+        None,
+        f'{metadata} data-dist-info-metadata="sha256={digest}"',
+        'data-core-metadata="true" data-dist-info-metadata="true"',
+        None,
+    ]
+    assert len(lines) == len(expected)
+    for line, attribute in zip(lines, expected):
+        assert attribute in line if attribute else "data-" not in line
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ("0!1.0", "1", True),
+        ("1!1.0", "1.0", False),
+        ("1.0.dev0", "1.0", False),
+        ("1.0.dev", "1.0.dev0", True),
+        ("1.0+Local-1", "1.0+local.1", True),
+        ("1.0+local", "1.0", False),
+        ("1.0-1", "1.0.post1", True),
+        ("1.0.post", "1.0.post0", True),
+        ("01.02", "1.2", True),
+    ],
+)
+def test_equal_versions(a, b, same):
+    assert (index.version_id(a) == index.version_id(b)) is same
+
+
+def test_missing_bucket_name_is_an_error(setup_test_environment):
+    for name in ("", "${bucket_name}"):
+        with patch.object(index, "BUCKET_NAME", name):
+            assert handler(create_cloudfront_event("/simple/"), None)["status"] == "500"

@@ -4,9 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+* `upload_concurrency` limits how many uploads run at the same time.
+
+### Bug Fixes
+
+* Index policy: a blocked version matches all its spellings (PEP 440), so blocking `1.0` also hides `1.0.0`. Files with an unknown version (`.exe`, `.rpm`) of a project with blocked versions are hidden too.
+* Index policy: two entries for the same project (`My_Pkg`, `my-pkg`) are merged. The last one used to win.
+* A percent-encoded project name (`my%2Dpkg`) skipped private packages and the index policy and went to the upstream.
+* Index pages load in big buckets. The edge function listed every file in the bucket and could run out of its 5 seconds.
+* Pages of packages with thousands of files in S3 are compressed, as upstream pages were.
+* When Secrets Manager or S3 doesn't answer, the edge function uses the cached credentials or policy instead of timing out.
+* An empty password in the credentials secret no longer lets the user in.
+* Uploads refuse packages named `simple` and `upload`: their files could not be downloaded.
+* Relative file URLs of an upstream index work with the cooldown or an index policy, and an invalid upload time hides only that file.
+
 ### Changes
 
 * The architecture diagram shows the upload path (`/upload/`, the upload Lambda, its credentials, the invalidation) and the optional index policy file.
+* The edge function no longer has `s3:GetObject` on the package bucket, and cookies are not sent to the upstream.
 
 ## [0.5.0] - 2026-12-07
 

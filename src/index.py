@@ -9,9 +9,10 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import boto3
+from botocore.config import Config
 
 # Load configuration dynamically from the sidecar JSON file packaged by Terraform
 # This relies on the absolute path where the Lambda function executes
@@ -33,6 +34,8 @@ AUTH_ENABLED = CONFIG.get("auth_enabled", False)
 AUTH_SECRET_ID = CONFIG.get("auth_secret_id")
 AUTH_REALM = CONFIG.get("auth_realm", "Private PyPI")
 AUTH_CACHE_TTL = CONFIG.get("auth_cache_ttl", 300)
+# Wait before asking again after a failed refresh
+AUTH_RETRY_SECONDS = 10
 
 # Upstream proxy settings
 UPSTREAM_ENABLED = CONFIG.get("upstream_enabled", False)
@@ -53,8 +56,15 @@ POLICY_RETRY_SECONDS = 10
 # Lambda@Edge rejects generated origin-request responses over 1 MB
 MAX_RESPONSE_BYTES = 1_000_000
 
-s3_client = boto3.client("s3", region_name=DATA_LAYER_REGION)
-secrets_client = boto3.client("secretsmanager", region_name=DATA_LAYER_REGION)
+# boto3 waits 60 s by default, the function runs for 5
+CLIENT_CONFIG = Config(
+    connect_timeout=1, read_timeout=2, retries={"total_max_attempts": 2}
+)
+
+s3_client = boto3.client("s3", region_name=DATA_LAYER_REGION, config=CLIENT_CONFIG)
+secrets_client = boto3.client(
+    "secretsmanager", region_name=DATA_LAYER_REGION, config=CLIENT_CONFIG
+)
 
 # In-memory credentials cache, kept between invocations of a warm container
 _credentials_cache = {"value": None, "expires_at": 0.0}
@@ -62,25 +72,18 @@ _credentials_cache = {"value": None, "expires_at": 0.0}
 _policy_cache = {"value": None, "etag": None, "expires_at": 0.0}
 
 
+PROJECT_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
 # Normalize package names according to PEP 503.
 def normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-# Extract unique, normalized package names from flat S3 keys (package/file).
-def get_all_packages(objects) -> set:
-    packages = set()
-
-    for obj in objects:
-        key = obj.get("Key", "")
-        if "/" in key:
-            parts = key.split("/")
-            # A valid file has at least a folder name and a file name component
-            if len(parts) >= 2 and parts[-1]:
-                raw_package_name = parts[0]
-                packages.add(normalize_name(raw_package_name))
-
-    return packages
+# Project name from the request path, which arrives percent-encoded (a%2Db). None if it isn't a valid name.
+def requested_project(segment: str):
+    name = unquote(segment)
+    return name if PROJECT_NAME.fullmatch(name) else None
 
 
 # Generate the root PEP 503 index page (/simple/).
@@ -131,15 +134,29 @@ def generate_package_html(package_name: str, objects) -> str:
 </html>"""
 
 
-# List every object in the bucket (list_objects_v2 returns at most 1000 keys per call).
-def list_all_objects() -> list:
+# List package folders only: listing every file takes too long in a big bucket.
+def list_folders() -> list:
+    folders = []
+    paginator = s3_client.get_paginator("list_objects_v2")
+
+    for page in paginator.paginate(Bucket=BUCKET_NAME, Delimiter="/"):
+        folders.extend(p["Prefix"][:-1] for p in page.get("CommonPrefixes", []))
+
+    return folders
+
+
+# List files of a package. Its folder may be spelled differently (Flask_SQLAlchemy).
+def list_package_files(name: str) -> list:
     objects = []
     paginator = s3_client.get_paginator("list_objects_v2")
 
-    for page in paginator.paginate(Bucket=BUCKET_NAME):
-        objects.extend(page.get("Contents", []))
+    for folder in list_folders():
+        if normalize_name(folder) == name:
+            for page in paginator.paginate(Bucket=BUCKET_NAME, Prefix=f"{folder}/"):
+                objects.extend(page.get("Contents", []))
 
-    return objects
+    # Skip folder placeholders created in the S3 console
+    return [o for o in objects if not o["Key"].endswith("/")]
 
 
 def html_response(status: str, description: str, body: str) -> dict:
@@ -153,6 +170,29 @@ def html_response(status: str, description: str, body: str) -> dict:
         },
         "body": body,
     }
+
+
+def accepts_gzip(request) -> bool:
+    values = request.get("headers", {}).get("accept-encoding", [])
+    return any("gzip" in v.get("value", "") for v in values)
+
+
+def index_page(request, body: str, what: str) -> dict:
+    # Big projects (thousands of files) exceed the 1 MB limit as plain HTML, but compress ~10x
+    if accepts_gzip(request):
+        response = html_response("200", "OK", "")
+        response["headers"]["content-encoding"] = [
+            {"key": "Content-Encoding", "value": "gzip"}
+        ]
+        response["body"] = base64.b64encode(gzip.compress(body.encode())).decode()
+        response["bodyEncoding"] = "base64"
+    else:
+        response = html_response("200", "OK", body)
+
+    if len(response["body"].encode()) > MAX_RESPONSE_BYTES:
+        print(f"Page of {what!r} exceeds the Lambda@Edge size limit")
+        return html_response("502", "Bad Gateway", "Bad Gateway")
+    return response
 
 
 # --------------------------#
@@ -175,6 +215,7 @@ def get_credentials() -> dict:
     except Exception:
         # Serve stale credentials rather than locking everyone out on a transient error
         if _credentials_cache["value"] is not None:
+            _credentials_cache["expires_at"] = now + AUTH_RETRY_SECONDS
             return _credentials_cache["value"]
         raise
 
@@ -212,7 +253,7 @@ def is_authorized(request) -> bool:
         return False
 
     expected = get_credentials().get(username)
-    if not isinstance(expected, str):
+    if not isinstance(expected, str) or not expected:
         return False
 
     return hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8"))
@@ -283,7 +324,8 @@ def route_to_upstream(request, package_name: str):
     headers["host"] = [{"key": "Host", "value": upstream.hostname}]
     # Cache key ignores Accept, so always ask for the PEP 503 HTML flavour
     headers["accept"] = [{"key": "Accept", "value": "text/html"}]
-    headers.pop("authorization", None)
+    for private in ("authorization", "cookie"):
+        headers.pop(private, None)
 
     return request
 
@@ -313,9 +355,13 @@ def fetch_upstream_project(package_name: str) -> dict:
     return json.loads(raw)
 
 
-def parse_upload_time(value: str) -> datetime:
+def parse_upload_time(value):
     # PEP 700: ISO 8601 in UTC, e.g. 2024-01-02T03:04:05.678901Z
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        uploaded = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return uploaded if uploaded.tzinfo else uploaded.replace(tzinfo=timezone.utc)
 
 
 def filter_cooldown(
@@ -326,11 +372,14 @@ def filter_cooldown(
     cutoff = now - timedelta(days=UPSTREAM_COOLDOWN_DAYS)
     kept = []
     for f in files:
-        if exempt_versions and file_version(f["filename"], project) in exempt_versions:
+        if (
+            exempt_versions
+            and version_id(file_version(f["filename"], project)) in exempt_versions
+        ):
             kept.append(f)
             continue
-        uploaded = f.get("upload-time")
-        if uploaded and parse_upload_time(uploaded) <= cutoff:
+        uploaded = parse_upload_time(f.get("upload-time"))
+        if uploaded and uploaded <= cutoff:
             kept.append(f)
     return kept
 
@@ -338,8 +387,10 @@ def filter_cooldown(
 def generate_upstream_html(project: str, files: list) -> str:
     """Render PEP 503 HTML (with PEP 592/658 attributes) from PEP 691 file entries."""
     links = ""
+    page = f"{UPSTREAM_INDEX_URL.rstrip('/')}/{normalize_name(project)}/"
     for f in files:
-        href = f["url"]
+        # PEP 691 allows relative URLs
+        href = urljoin(page, f["url"])
         sha256 = f.get("hashes", {}).get("sha256")
         if sha256:
             href += f"#sha256={sha256}"
@@ -356,7 +407,7 @@ def generate_upstream_html(project: str, files: list) -> str:
             )
         metadata = f.get("core-metadata", f.get("dist-info-metadata"))
         if isinstance(metadata, dict) and metadata.get("sha256"):
-            value = f"sha256={metadata['sha256']}"
+            value = escape(f"sha256={metadata['sha256']}")
             attrs += f' data-core-metadata="{value}" data-dist-info-metadata="{value}"'
         elif metadata is True:
             attrs += ' data-core-metadata="true" data-dist-info-metadata="true"'
@@ -374,11 +425,6 @@ def generate_upstream_html(project: str, files: list) -> str:
 {links}
   </body>
 </html>"""
-
-
-def accepts_gzip(request) -> bool:
-    values = request.get("headers", {}).get("accept-encoding", [])
-    return any("gzip" in v.get("value", "") for v in values)
 
 
 def upstream_filtered_response(
@@ -407,22 +453,7 @@ def upstream_filtered_response(
         exempt = rule["exempt_versions"] if rule is not None else frozenset()
         files = filter_cooldown(files, datetime.now(timezone.utc), name, exempt)
     body = generate_upstream_html(project.get("name", package_name), files)
-
-    # Big projects (thousands of files) exceed the 1 MB limit as plain HTML, but compress ~10x
-    if accepts_gzip(request):
-        response = html_response("200", "OK", "")
-        response["headers"]["content-encoding"] = [
-            {"key": "Content-Encoding", "value": "gzip"}
-        ]
-        response["body"] = base64.b64encode(gzip.compress(body.encode())).decode()
-        response["bodyEncoding"] = "base64"
-    else:
-        response = html_response("200", "OK", body)
-
-    if len(response["body"]) > MAX_RESPONSE_BYTES:
-        print(f"Cooldown page for {package_name!r} exceeds the Lambda@Edge size limit")
-        return html_response("502", "Bad Gateway", "Bad Gateway")
-    return response
+    return index_page(request, body, package_name)
 
 
 # --------------------------#
@@ -444,12 +475,51 @@ def normalize_version(version: str) -> str:
     return version.strip().lower().removeprefix("v")
 
 
+PEP_440 = re.compile(
+    r"""(?:(?P<epoch>\d+)!)?
+    (?P<release>\d+(?:\.\d+)*)
+    (?:[-_.]?(?P<pre>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>\d*))?
+    (?:-(?P<post_n1>\d+)|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n2>\d*))?
+    (?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>\d*))?
+    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?""",
+    re.VERBOSE,
+)
+PRE_RELEASES = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}
+
+
+def version_id(version: str) -> str:
+    """One spelling for equal versions (PEP 440): 1.0 and 1.0.0, 1.0.0-rc1 and 1.0rc1."""
+    version = normalize_version(version)
+    m = PEP_440.fullmatch(version)
+    if not m:
+        return version
+
+    def number(digits) -> str:
+        return (digits or "").lstrip("0") or "0"
+
+    release = [number(part) for part in m["release"].split(".")]
+    while len(release) > 1 and release[-1] == "0":
+        release.pop()
+    result = f"{number(m['epoch'])}!{'.'.join(release)}"
+    if m["pre"]:
+        result += PRE_RELEASES.get(m["pre"], m["pre"]) + number(m["pre_n"])
+    if m["post"] or m["post_n1"]:
+        result += ".post" + number(m["post_n1"] or m["post_n2"])
+    if m["dev"]:
+        result += ".dev" + number(m["dev_n"])
+    if m["local"]:
+        result += "+" + re.sub(r"[-_.]", ".", m["local"])
+    return result
+
+
 def file_version(filename: str, project: str) -> str:
     """The version in a distribution's file name (wheel, egg or sdist), normalized; "" if unknown."""
     for suffix in WHEEL_OR_EGG:
         if filename.endswith(suffix):
             parts = filename[: -len(suffix)].split("-")
-            return normalize_version(parts[1]) if len(parts) > 1 else ""
+            # Old wheels have 1.0_1 for version 1.0-1
+            version = parts[1].replace("_", "-") if len(parts) > 1 else ""
+            return normalize_version(version)
     for suffix in SDIST_SUFFIXES:
         if filename.endswith(suffix):
             parts = filename[: -len(suffix)].split("-")
@@ -462,12 +532,12 @@ def file_version(filename: str, project: str) -> str:
 
 
 def _versions(value, what: str):
-    """'*' means every version (None here); otherwise a set of normalized versions."""
+    """'*' means every version (None here); otherwise a set of version ids."""
     if value == "*":
         return None
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError(f'{what} must be "*" or a list of version strings')
-    return frozenset(normalize_version(v) for v in value)
+    return frozenset(version_id(v) for v in value)
 
 
 def compile_policy(raw) -> dict:
@@ -494,15 +564,15 @@ def compile_policy(raw) -> dict:
             raise ValueError(f"blocked.{name} must be an object")
         versions = _versions(entry.get("versions"), f"blocked.{name}.versions")
         r = rule(name)
-        r["blocked_all"] = versions is None
-        r["blocked_versions"] = versions or frozenset()
+        r["blocked_all"] |= versions is None
+        r["blocked_versions"] |= versions or frozenset()
         r["reason"] = str(entry.get("reason", ""))[:200]
 
     for name, value in (raw.get("cooldown_exempt") or {}).items():
         versions = _versions(value, f"cooldown_exempt.{name}")
         r = rule(name)
-        r["exempt_all"] = versions is None
-        r["exempt_versions"] = versions or frozenset()
+        r["exempt_all"] |= versions is None
+        r["exempt_versions"] |= versions or frozenset()
 
     allowed = raw.get("allowed_packages")
     if allowed is not None and (
@@ -562,10 +632,11 @@ def get_policy():
 
 
 def is_blocked(rule: dict, filename: str, project: str) -> bool:
-    return rule["blocked_all"] or (
-        bool(rule["blocked_versions"])
-        and file_version(filename, project) in rule["blocked_versions"]
-    )
+    if rule["blocked_all"] or not rule["blocked_versions"]:
+        return rule["blocked_all"]
+    version = file_version(filename, project)
+    # Unknown version (.exe, .rpm): hide the file, pip doesn't install these anyway
+    return not version or version_id(version) in rule["blocked_versions"]
 
 
 def blocked_response(package_name: str, reason: str) -> dict:
@@ -579,6 +650,12 @@ def blocked_response(package_name: str, reason: str) -> dict:
 
 def policy_unavailable_response() -> dict:
     return html_response("503", "Service Unavailable", "Index policy unavailable")
+
+
+def listing_failed(e: Exception) -> dict:
+    # Details go to CloudWatch only, so clients learn nothing about the infrastructure
+    print(f"S3 listing failed: {e!r}")
+    return html_response("500", "Internal Server Error", "Internal Server Error")
 
 
 # Origin-request: runs on cache misses only; generated responses are cached by CloudFront.
@@ -604,32 +681,34 @@ def handle_origin_request(request):
         print(f"Policy unavailable: {e!r}")
         return policy_unavailable_response()
 
-    try:
-        objects = list_all_objects()
-    except Exception as e:
-        # Details go to CloudWatch only, so clients learn nothing about the infrastructure
-        print(f"S3 listing failed: {e!r}")
-        return html_response("500", "Internal Server Error", "Internal Server Error")
-
     rules = policy["rules"] if policy else {}
 
     # Case 1: Root simple index page (/simple or /simple/)
     if len(parts) == 1:
-        packages = {
-            p
-            for p in get_all_packages(objects)
-            if not rules.get(p, {}).get("blocked_all")
-        }
-        return html_response("200", "OK", generate_root_html(packages))
+        try:
+            packages = {normalize_name(folder) for folder in list_folders()}
+        except Exception as e:
+            return listing_failed(e)
+        packages = {p for p in packages if not rules.get(p, {}).get("blocked_all")}
+        return index_page(request, generate_root_html(packages), "/simple/")
 
     # Case 2: Specific package file index page (/simple/package-name or /simple/package-name/)
-    package_name = parts[1]
+    package_name = requested_project(parts[1])
+    if package_name is None:
+        return html_response(
+            "404", "Not Found", f"Package {escape(parts[1])} not found"
+        )
     name = normalize_name(package_name)
     rule = rules.get(name)
     if rule and rule["blocked_all"]:
         return blocked_response(package_name, rule["reason"])
 
-    if name in get_all_packages(objects):
+    try:
+        objects = list_package_files(name)
+    except Exception as e:
+        return listing_failed(e)
+
+    if objects:
         # Local packages always win, so a private name can never be shadowed by upstream
         if rule and rule["blocked_versions"]:
             objects = [
@@ -637,7 +716,8 @@ def handle_origin_request(request):
                 for o in objects
                 if not is_blocked(rule, o["Key"].split("/")[-1], name)
             ]
-        return html_response("200", "OK", generate_package_html(package_name, objects))
+        page = generate_package_html(package_name, objects)
+        return index_page(request, page, package_name)
 
     if UPSTREAM_ENABLED:
         if policy and policy["allowed"] is not None and name not in policy["allowed"]:
