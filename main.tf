@@ -473,12 +473,6 @@ resource "aws_iam_role_policy" "lambda_edge" {
           Effect   = "Allow"
           Action   = ["s3:ListBucket"]
           Resource = local.s3_bucket_arn
-        },
-        {
-          Sid      = "AllowS3ArtifactRetrieval"
-          Effect   = "Allow"
-          Action   = ["s3:GetObject"]
-          Resource = "${local.s3_bucket_arn}/*"
         }
       ],
       var.policy_s3_bucket != null ? [
@@ -662,13 +656,14 @@ resource "aws_cloudwatch_log_group" "upload" {
 resource "aws_lambda_function" "upload" {
   count = var.upload_enabled ? 1 : 0
 
-  function_name = local.upload_function_name
-  description   = "Accepts package uploads from twine, uv publish and poetry publish"
-  role          = aws_iam_role.upload[0].arn
-  handler       = "upload.handler"
-  runtime       = "python3.12"
-  timeout       = 30
-  memory_size   = 512 # Holds the request body several times (base64, decoded, parsed)
+  function_name                  = local.upload_function_name
+  description                    = "Accepts package uploads from twine, uv publish and poetry publish"
+  role                           = aws_iam_role.upload[0].arn
+  handler                        = "upload.handler"
+  runtime                        = "python3.12"
+  timeout                        = 30
+  memory_size                    = 512 # Holds the request body several times (base64, decoded, parsed)
+  reserved_concurrent_executions = var.upload_concurrency == null ? -1 : var.upload_concurrency
 
   filename         = data.archive_file.upload[0].output_path
   source_code_hash = data.archive_file.upload[0].output_base64sha256

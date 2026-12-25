@@ -194,3 +194,83 @@ def test_garbage_body_is_rejected():
     bad = event(b"not multipart")
     bad["headers"]["Content-Type"] = "text/plain"
     assert upload.handler(bad, None)["statusCode"] == 400
+
+
+@pytest.mark.parametrize("name", ["simple", "Upload"])
+def test_names_of_the_index_paths_are_refused(clients, name):
+    body = multipart(upload_fields(name=name), f"{name}-1.0.tar.gz")
+    response = upload.handler(event(body), None)
+    assert response["statusCode"] == 400 and "is reserved" in response["body"]
+    clients["s3"].put_object.assert_not_called()
+
+
+def test_an_empty_password_is_no_login(clients):
+    upload.secrets_client.get_secret_value.return_value = {"SecretString": '{"ci": ""}'}
+    response = upload.handler(event(multipart(upload_fields()), password=""), None)
+    assert response["statusCode"] == 401
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        "",
+        "Basic",
+        "Basic %%%",
+        "Bearer Y2k6c2VjcmV0",
+        "Basic Y2k=",
+        "Basic bm9uZTpub25l",
+    ],
+)
+def test_malformed_credentials_are_rejected(clients, authorization):
+    req = event(multipart(upload_fields(), "my_package-1.0.0.tar.gz"))
+    req["headers"]["Authorization"] = authorization
+    assert upload.handler(req, None)["statusCode"] == 401
+    clients["s3"].put_object.assert_not_called()
+
+
+def test_credentials_are_cached_for_a_while():
+    req = event(b"")
+    with patch.object(upload.time, "time") as now:
+        now.return_value = 1000.0
+        for _ in range(3):
+            upload.handler(req, None)
+        assert upload.secrets_client.get_secret_value.call_count == 1
+        now.return_value += upload.CREDENTIALS_CACHE_TTL
+        upload.handler(req, None)
+        assert upload.secrets_client.get_secret_value.call_count == 2
+
+
+def test_a_secret_that_is_not_an_object_fails_closed():
+    upload.secrets_client.get_secret_value.return_value = {"SecretString": '["ci"]'}
+    assert upload.handler(event(b""), None)["statusCode"] == 503
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"--{BOUNDARY}\r\nno blank line\r\n--{BOUNDARY}--\r\n",
+        f"--{BOUNDARY}\r\nContent-Type: text/plain\r\n\r\nno name\r\n--{BOUNDARY}--\r\n",
+    ],
+)
+def test_malformed_parts_are_rejected(body):
+    assert upload.handler(event(body.encode()), None)["statusCode"] == 400
+
+
+def test_a_storage_failure_is_an_error(clients):
+    clients["s3"].put_object.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, "PutObject"
+    )
+    result = upload.handler(
+        event(multipart(upload_fields(), "my_package-1.0.0.tar.gz")), None
+    )
+    assert result["statusCode"] == 500
+    assert "AccessDenied" not in result["body"]
+    clients["cloudfront"].create_invalidation.assert_not_called()
+
+
+def test_a_failed_invalidation_does_not_fail_the_upload(clients):
+    clients["cloudfront"].create_invalidation.side_effect = RuntimeError("throttled")
+    result = upload.handler(
+        event(multipart(upload_fields(), "my_package-1.0.0.tar.gz")), None
+    )
+    assert result["statusCode"] == 200

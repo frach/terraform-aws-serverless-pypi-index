@@ -160,6 +160,17 @@ variable "upload_enabled" {
   default     = false
 }
 
+variable "upload_concurrency" {
+  description = "Reserved concurrency of the upload function, which limits concurrent uploads. No limit when null"
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.upload_concurrency == null ? true : var.upload_concurrency >= 1 && floor(var.upload_concurrency) == var.upload_concurrency
+    error_message = "upload_concurrency must be a whole number, at least 1."
+  }
+}
+
 variable "upload_credentials" {
   description = "Map of username => password allowed to upload, stored in its own Secrets Manager secret (separate from `auth_credentials`). Values end up in Terraform state; leave empty to populate the secret out-of-band as a JSON object of username/password pairs"
   type        = map(string)
