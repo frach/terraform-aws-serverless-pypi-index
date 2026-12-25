@@ -257,6 +257,8 @@ poetry publish -r private -u ci -p "$PASSWORD"
 - After an upload the function invalidates `/simple/` and the project's page, so the new file is listed right away.
 - A request can't exceed the Lambda payload limit of 6 MB, which leaves about 4 MB per file. Upload bigger files with
   `aws s3 cp` as below.
+- `upload_concurrency` limits concurrent uploads (the rest get `429`). AWS keeps 100 of the account's concurrency unreserved,
+  so it doesn't work in accounts with a low limit.
 - A WAF rule that limits request body size (e.g. `SizeRestrictions_BODY` in the AWS common rule set) blocks uploads
   unless `/upload/` is excluded from it.
 
@@ -387,6 +389,7 @@ Contributing, tests and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 | <a name="input_s3_restrict_public_buckets"></a> [s3\_restrict\_public\_buckets](#input\_s3\_restrict\_public\_buckets) | Flag to restrict public buckets | `bool` | `true` | no |
 | <a name="input_s3_versioning"></a> [s3\_versioning](#input\_s3\_versioning) | Versioning configuration for the bucket | <pre>object({<br/>    status     = bool<br/>    mfa_delete = bool<br/>  })</pre> | <pre>{<br/>  "mfa_delete": false,<br/>  "status": true<br/>}</pre> | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags added to every resource that supports them | `map(string)` | `{}` | no |
+| <a name="input_upload_concurrency"></a> [upload\_concurrency](#input\_upload\_concurrency) | Reserved concurrency of the upload function, which limits concurrent uploads. No limit when null | `number` | `null` | no |
 | <a name="input_upload_credentials"></a> [upload\_credentials](#input\_upload\_credentials) | Map of username => password allowed to upload, stored in its own Secrets Manager secret (separate from `auth_credentials`). Values end up in Terraform state; leave empty to populate the secret out-of-band as a JSON object of username/password pairs | `map(string)` | `{}` | no |
 | <a name="input_upload_enabled"></a> [upload\_enabled](#input\_upload\_enabled) | Whether to accept uploads from twine, uv publish and poetry publish at <index host>/upload/. Uploads need their own credentials (`upload_credentials`), never overwrite an existing file and invalidate the cached index pages. Files are limited to about 4 MB by the Lambda request size | `bool` | `false` | no |
 | <a name="input_upstream_cooldown_days"></a> [upstream\_cooldown\_days](#input\_upstream\_cooldown\_days) | Hide upstream files uploaded less than this many days ago, so a freshly published (possibly malicious) release can't be installed until it has been public for a while. 0 disables the cooldown. Requires an upstream that serves PEP 691 JSON with PEP 700 upload times (pypi.org does) | `number` | `0` | no |

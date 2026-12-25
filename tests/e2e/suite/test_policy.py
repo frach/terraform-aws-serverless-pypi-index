@@ -4,6 +4,8 @@ so this checks that the edge function really reads it (IAM, config) and that a c
 
 import json
 
+import requests
+
 from conftest import run, wait_until
 from test_clients import installed_version, installer, venv
 
@@ -24,6 +26,12 @@ def test_blocked_project_is_forbidden_with_the_reason(http, policy):
     status, html = page(http, policy, "fake-policy-blocked")
     assert status == 403
     assert "Malicious &lt;test&gt; package" in html
+
+
+def test_an_encoded_name_is_blocked_too(http, policy):
+    request = http.prepare_request(requests.Request("GET", policy.index_url))
+    request.url = f"{policy.index_url}fake%2Dpolicy%2Dblocked/"  # requests decodes %2D
+    assert http.send(request, timeout=30).status_code == 403
 
 
 def test_cooldown_exemption_shows_fresh_releases(http, policy):

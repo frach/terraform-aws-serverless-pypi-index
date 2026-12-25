@@ -269,6 +269,31 @@ run "upload_without_credentials" {
   }
 }
 
+run "upload_concurrency" {
+  command = plan
+
+  variables {
+    upload_enabled     = true
+    upload_concurrency = 5
+  }
+
+  assert {
+    condition     = aws_lambda_function.upload[0].reserved_concurrent_executions == 5
+    error_message = "upload_concurrency must cap the upload function"
+  }
+}
+
+run "upload_concurrency_not_zero" {
+  command = plan
+
+  variables {
+    upload_enabled     = true
+    upload_concurrency = 0
+  }
+
+  expect_failures = [var.upload_concurrency]
+}
+
 run "index_policy" {
   command = plan
 

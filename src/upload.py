@@ -27,6 +27,9 @@ cloudfront_client = boto3.client("cloudfront")
 _credentials_cache = {"value": None, "expires_at": 0.0}
 _distribution_id_cache = {"value": None}
 
+# Taken by the /simple/ and /upload/ paths
+RESERVED_NAMES = ("simple", "upload")
+
 # Wheels, sdists and legacy zip sdists only
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+!-]*\.(whl|tar\.gz|zip)$")
 
@@ -78,7 +81,7 @@ def is_authorized(headers: dict) -> bool:
         return False
 
     expected = get_credentials().get(username)
-    if not isinstance(expected, str):
+    if not isinstance(expected, str) or not expected:
         return False
     return hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8"))
 
@@ -228,6 +231,9 @@ def handle_upload(event) -> dict:
     name = normalize_name(fields.get("name", "").strip())
     if not name or "content" not in files:
         return response(400, "Missing name or content")
+
+    if name in RESERVED_NAMES:
+        return response(400, f"Package name {name} is reserved")
 
     filename, content = files["content"]
     filename = filename.strip()
