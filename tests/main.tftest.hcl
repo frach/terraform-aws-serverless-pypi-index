@@ -294,6 +294,31 @@ run "upload_concurrency_not_zero" {
   expect_failures = [var.upload_concurrency]
 }
 
+run "upload_edge_function" {
+  command = plan
+
+  variables {
+    upload_enabled       = true
+    upload_edge_function = { qualified_arn = "arn:aws:lambda:us-east-1:123456789012:function:my-uploads:3" }
+  }
+
+  assert {
+    condition     = local.lambda_upload_association["origin-request"].lambda_arn == "arn:aws:lambda:us-east-1:123456789012:function:my-uploads:3" && local.lambda_upload_association["origin-request"].include_body
+    error_message = "The function must be attached to /upload/ and see the start of the body."
+  }
+}
+
+run "upload_edge_function_needs_a_version" {
+  command = plan
+
+  variables {
+    upload_enabled       = true
+    upload_edge_function = { qualified_arn = "arn:aws:lambda:us-east-1:123456789012:function:my-uploads" }
+  }
+
+  expect_failures = [var.upload_edge_function]
+}
+
 run "index_policy" {
   command = plan
 
