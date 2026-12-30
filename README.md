@@ -256,7 +256,8 @@ poetry publish -r private -u ci -p "$PASSWORD"
 - The file name must belong to the uploaded project, and the `sha256_digest`/`md5_digest` sent by the client must match.
 - After an upload the function invalidates `/simple/` and the project's page, so the new file is listed right away.
 - A request can't exceed the Lambda payload limit of 6 MB, which leaves about 4 MB per file. Upload bigger files with
-  `aws s3 cp` as below.
+  `aws s3 cp` as below, or attach your own Lambda@Edge function to `/upload/` with `upload_edge_function` and send big
+  requests to another origin.
 - `upload_concurrency` limits concurrent uploads (the rest get `429`). AWS keeps 100 of the account's concurrency unreserved,
   so it doesn't work in accounts with a low limit.
 - A WAF rule that limits request body size (e.g. `SizeRestrictions_BODY` in the AWS common rule set) blocks uploads
@@ -391,6 +392,7 @@ Contributing, tests and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags added to every resource that supports them | `map(string)` | `{}` | no |
 | <a name="input_upload_concurrency"></a> [upload\_concurrency](#input\_upload\_concurrency) | Reserved concurrency of the upload function, which limits concurrent uploads. No limit when null | `number` | `null` | no |
 | <a name="input_upload_credentials"></a> [upload\_credentials](#input\_upload\_credentials) | Map of username => password allowed to upload, stored in its own Secrets Manager secret (separate from `auth_credentials`). Values end up in Terraform state; leave empty to populate the secret out-of-band as a JSON object of username/password pairs | `map(string)` | `{}` | no |
+| <a name="input_upload_edge_function"></a> [upload\_edge\_function](#input\_upload\_edge\_function) | Your own Lambda@Edge function on the origin-request event of /upload/: `qualified_arn` of a published version in us-east-1, and `include_body` to pass it the first 1 MB of the request. It runs before the upload function and may answer the request itself or send it to another origin (e.g. for files over the Lambda request size). Used only with `upload_enabled` | <pre>object({<br/>    qualified_arn = string<br/>    include_body  = optional(bool, true)<br/>  })</pre> | `null` | no |
 | <a name="input_upload_enabled"></a> [upload\_enabled](#input\_upload\_enabled) | Whether to accept uploads from twine, uv publish and poetry publish at <index host>/upload/. Uploads need their own credentials (`upload_credentials`), never overwrite an existing file and invalidate the cached index pages. Files are limited to about 4 MB by the Lambda request size | `bool` | `false` | no |
 | <a name="input_upstream_cooldown_days"></a> [upstream\_cooldown\_days](#input\_upstream\_cooldown\_days) | Hide upstream files uploaded less than this many days ago, so a freshly published (possibly malicious) release can't be installed until it has been public for a while. 0 disables the cooldown. Requires an upstream that serves PEP 691 JSON with PEP 700 upload times (pypi.org does) | `number` | `0` | no |
 | <a name="input_upstream_cooldown_exclude"></a> [upstream\_cooldown\_exclude](#input\_upstream\_cooldown\_exclude) | Upstream package names that skip the cooldown, e.g. your own public packages or ones you need to patch quickly. Names are compared after PEP 503 normalization | `list(string)` | `[]` | no |

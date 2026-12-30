@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+* `upload_edge_function` attaches your own Lambda@Edge function to `/upload/` (origin request, with the first 1 MB of the body). It can answer an upload itself or send it to another origin, e.g. for files over the Lambda request size.
+
 ## [0.6.0] - 2026-12-25
 
 ### Features

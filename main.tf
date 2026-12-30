@@ -69,6 +69,13 @@ locals {
     for event_type in compact(["origin-request", var.auth_enabled ? "viewer-request" : ""]) :
     event_type => { lambda_arn = aws_lambda_function.edge.qualified_arn }
   }
+  # The caller's own function in front of the upload function
+  lambda_upload_association = var.upload_edge_function == null ? {} : {
+    origin-request = {
+      lambda_arn   = var.upload_edge_function.qualified_arn
+      include_body = var.upload_edge_function.include_body
+    }
+  }
 }
 
 #-----------------------------#
@@ -326,6 +333,8 @@ module "cloudfront" {
       cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled[0].id
       origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
       response_headers_policy_id = local.response_headers_policy_id
+
+      lambda_function_association = local.lambda_upload_association
     }
   ])
 

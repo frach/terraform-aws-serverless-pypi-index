@@ -178,6 +178,20 @@ variable "upload_credentials" {
   sensitive   = true
 }
 
+variable "upload_edge_function" {
+  description = "Your own Lambda@Edge function on the origin-request event of /upload/: `qualified_arn` of a published version in us-east-1, and `include_body` to pass it the first 1 MB of the request. It runs before the upload function and may answer the request itself or send it to another origin (e.g. for files over the Lambda request size). Used only with `upload_enabled`"
+  type = object({
+    qualified_arn = string
+    include_body  = optional(bool, true)
+  })
+  default = null
+
+  validation {
+    condition     = var.upload_edge_function == null ? true : can(regex("^arn:[^:]+:lambda:us-east-1:[0-9]+:function:[^:]+:[0-9]+$", var.upload_edge_function.qualified_arn))
+    error_message = "upload_edge_function.qualified_arn must be the ARN of a published version (…:function:<name>:<number>) in us-east-1."
+  }
+}
+
 
 # Upstream proxy variables
 variable "upstream_enabled" {
